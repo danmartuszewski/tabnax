@@ -3,6 +3,68 @@ import XCTest
 import TabnaxCore
 
 final class BrowserPerformanceTests: XCTestCase {
+    @MainActor func testAcknowledgedLargeFramesApplyBackpressureAndReportRejectedWrites() async {
+        var descriptors = [Int32](repeating: -1, count: 2)
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors), 0)
+        let peer = BrowserPeer(descriptors[0]), reader = descriptors[1]
+        defer { peer.close(); Darwin.close(reader) }
+        let complete = expectation(description: "Every large frame arrived intact")
+        let intact = Locked(true)
+        Thread.detachNewThread {
+            for index in 0..<12 {
+                guard let received = BrowserWire.read(from: reader) else { intact.withValue { $0 = false }; break }
+                if received != Data(repeating: UInt8(index), count: 900_000) { intact.withValue { $0 = false } }
+            }
+            complete.fulfill()
+        }
+        for index in 0..<12 {
+            let written = await peer.sendAndWait(Data(repeating: UInt8(index), count: 900_000))
+            XCTAssertTrue(written, "Awaiting each frame prevents the eight-write queue from overflowing")
+            if !written { peer.close(); break }
+        }
+        await fulfillment(of: [complete], timeout: 3)
+        XCTAssertTrue(intact.withValue { $0 })
+        let oversized = await peer.sendAndWait(Data(count: 1_048_577))
+        XCTAssertFalse(oversized)
+        peer.close()
+        let closed = await peer.sendAndWait(Data([1]))
+        XCTAssertFalse(closed)
+    }
+
+    @MainActor func testUnchangedTabsReuseSearchMetadataWhileChangedTitlesAndRoutesRefresh() {
+        let catalogue = BrowserCatalogue(observesSystem: false)
+        var tabs = (0..<1000).map { BrowserTabRecord(id: String($0), window: "1", title: "Title \($0)") }
+        catalogue.seedForTesting(.chrome, tabs: tabs)
+        let initial = catalogue.searchMetadataBuildsForTesting
+        for _ in 0..<10 { catalogue.updateTabsForTesting(.chrome, tabs: tabs) }
+        XCTAssertEqual(catalogue.searchMetadataBuildsForTesting, initial)
+        tabs[500].active = true
+        catalogue.updateTabsForTesting(.chrome, tabs: tabs)
+        XCTAssertEqual(catalogue.searchMetadataBuildsForTesting, initial)
+        tabs[500].title = "Renamed"
+        catalogue.updateTabsForTesting(.chrome, tabs: tabs)
+        XCTAssertEqual(catalogue.searchMetadataBuildsForTesting, initial + 1)
+        let target = catalogue.targets[500]
+        XCTAssertEqual(target.title, "Renamed")
+        XCTAssertEqual(catalogue.tabForTesting(target.id)?.active, true)
+    }
+
+    @MainActor func testCompanionPublishesOnlyACompleteChunkedSnapshot() throws {
+        var descriptors = [Int32](repeating: -1, count: 2)
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors), 0)
+        let peer = BrowserPeer(descriptors[0])
+        defer { peer.close(); Darwin.close(descriptors[1]) }
+        let catalogue = BrowserCatalogue(observesSystem: false), connection = UUID().uuidString, snapshot = UUID().uuidString
+        catalogue.receiveForTesting(.init(kind: "hello", connection: connection, browser: .firefox), peer: peer)
+        var changes = 0; catalogue.onChange = { changes += 1 }
+        let a = BrowserTabRecord(id: "1", window: "1", title: "First")
+        let b = BrowserTabRecord(id: "2", window: "1", title: "Second")
+        catalogue.receiveForTesting(.init(kind: "snapshot", connection: connection, tabs: [a], browser: .firefox, snapshotID: snapshot, part: 0, parts: 2), peer: peer)
+        XCTAssertTrue(catalogue.targets.isEmpty); XCTAssertEqual(changes, 0)
+        catalogue.receiveForTesting(.init(kind: "snapshot", connection: connection, tabs: [b], browser: .firefox, snapshotID: snapshot, part: 1, parts: 2), peer: peer)
+        XCTAssertEqual(catalogue.targets.map(\.title), ["First", "Second"]); XCTAssertEqual(changes, 1)
+    }
+
     @MainActor func testIdenticalRefreshesDoNotRepublishTargets() {
         let catalogue = BrowserCatalogue(observesSystem:false)
         let tabs = [BrowserTabRecord(id:"1",window:"1",title:"Example")]

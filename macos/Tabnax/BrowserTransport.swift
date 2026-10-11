@@ -21,20 +21,27 @@ final class BrowserPeer: @unchecked Sendable {
     }
     /// Accepts already-encoded JSON `Data` directly, skipping the
     /// encode/decode/re-encode round trip a `[String:Any]` payload would need.
-    func send(_ data:Data) {
-        guard data.count <= 1_048_576 else { return }
+    func send(_ data:Data, completion: (@Sendable (Bool) -> Void)? = nil) {
+        guard data.count <= 1_048_576 else { completion?(false); return }
         lock.lock()
-        guard !closed else { lock.unlock(); return }
+        guard !closed else { lock.unlock(); completion?(false); return }
         // A stalled browser cannot block the main thread or accumulate an
         // unbounded queue. Disconnecting forces a fresh, observed handshake.
-        guard pendingWrites < 8 else { lock.unlock(); close(); return }
+        guard pendingWrites < 8 else { lock.unlock(); close(); completion?(false); return }
         pendingWrites += 1
         writes.async { [self] in
             lock.lock(); let canWrite = !closed; lock.unlock()
-            if canWrite && !BrowserWire.write(data,to:descriptor) { close() }
+            let written = canWrite && BrowserWire.write(data,to:descriptor)
+            if !written { close() }
             lock.lock(); pendingWrites -= 1; lock.unlock()
+            completion?(written)
         }
         lock.unlock()
+    }
+    func sendAndWait(_ data: Data) async -> Bool {
+        await withCheckedContinuation { continuation in
+            send(data) { continuation.resume(returning: $0) }
+        }
     }
     func read() -> Data? { BrowserWire.read(from:descriptor) }
     func close() {

@@ -430,3 +430,33 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
     #expect(try JSONDecoder().decode(SettingsDocument.self, from: JSONEncoder().encode(settings)).validated() == settings)
     #expect(settings.placement(for: .fold).anchor == .center)
 }
+
+@Test func browserSnapshotChunksAreAtomicOrderedAndBounded() throws {
+    let connection = UUID().uuidString, snapshot = UUID().uuidString
+    let a = BrowserTabRecord(id: "a", window: "1", title: "界"), b = BrowserTabRecord(id: "b", window: "2", title: "Second")
+    func chunk(_ part: Int, _ tabs: [BrowserTabRecord], parts: Int = 2, id: String = snapshot) -> BrowserMessage {
+        BrowserMessage(kind: "snapshot", connection: connection, tabs: tabs, snapshotID: id, part: part, parts: parts)
+    }
+    var assembler = BrowserSnapshotAssembler()
+    #expect(try assembler.accept(chunk(1, [b])) == nil)
+    #expect(try assembler.accept(chunk(1, [b])) == nil)
+    #expect(try assembler.accept(chunk(0, [a])) == [a, b])
+    #expect(try assembler.accept(chunk(0, [a])) == nil, "Completed chunk replay must not start another publication")
+    assembler = .init()
+    #expect(try assembler.accept(chunk(0, [a])) == nil)
+    #expect(throws: SettingsError.self) { try assembler.accept(chunk(1, [a])) }
+    assembler = .init()
+    #expect(try assembler.accept(chunk(0, [a])) == nil)
+    #expect(throws: SettingsError.self) { try assembler.accept(chunk(0, [b])) }
+    #expect(throws: SettingsError.self) { try chunk(2, [a]).validated() }
+    #expect(throws: SettingsError.self) { try chunk(0, [a], parts: 65).validated() }
+    assembler = .init()
+    let large = (0..<3000).map { BrowserTabRecord(id: String($0), window: "1", title: "Title") }
+    #expect(try assembler.accept(chunk(0, large)) == nil)
+    let extra = (3000..<5000).map { BrowserTabRecord(id: String($0), window: "1", title: "Title") }
+    #expect(throws: SettingsError.self) { try assembler.accept(chunk(1, extra)) }
+    assembler = .init()
+    #expect(try assembler.accept(chunk(0, [a])) == nil)
+    #expect(try assembler.accept(chunk(0, [b], parts: 1, id: UUID().uuidString)) == [b], "New snapshot replaces incomplete prior data")
+    #expect(try assembler.accept(BrowserMessage(kind: "snapshot", connection: connection, tabs: [a])) == [a], "Legacy companions remain compatible")
+}

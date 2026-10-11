@@ -15,8 +15,6 @@ private struct Discovery: Sendable {
         let info: ProcessInfo
         let running: NSRunningApplication
         var observer: AXObserver?
-        var registrations = Set<TargetID>()
-        var geometryRegistrations = Set<TargetID>()
         var childAddresses: AddressBook
         var windows: [WindowRecord] = []
         var busy = false
@@ -42,6 +40,7 @@ private struct Discovery: Sendable {
     private let observerWorkers: OperationQueue = {
         let q = OperationQueue(); q.name = "Tabnax observer registration"; q.maxConcurrentOperationCount = 1; q.qualityOfService = .utility; return q
     }()
+    private lazy var registrar = CatalogueObserverRegistrar(workers: observerWorkers)
     private let publication = CataloguePublicationBatcher()
     private let recoveryRefresh = CatalogueRecoveryRefresh()
     private var pendingGeometryRefresh = false
@@ -154,7 +153,7 @@ private struct Discovery: Sendable {
     }
     func stop() {
         enabled = false; workers.cancelAllOperations(); observerWorkers.cancelAllOperations()
-        titleReader.reset(); publication.cancel(); recoveryRefresh.cancel(); pendingGeometryRefresh = false
+        titleReader.reset(); registrar.reset(); publication.cancel(); recoveryRefresh.cancel(); pendingGeometryRefresh = false
         notifications.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }; notifications.removeAll()
         for state in processes.values { removeObserver(state) }
         processes.removeAll(); icons.removeAll(); publish()
@@ -248,21 +247,14 @@ private struct Discovery: Sendable {
         let box = ObserverReference(observer)
         let context = Unmanaged.passUnretained(self).toOpaque()
         let pointer = UInt(bitPattern: context)
-        let token = state.info.token; let pid = state.info.pid
-        observerWorkers.addOperation { [weak self] in
-            var failures = 0
-            for name in names {
-                let result = AXObserverAddNotification(box.observer, handle.element, name as CFString, UnsafeMutableRawPointer(bitPattern: pointer))
-                if result != .success && result != .notificationAlreadyRegistered { failures += 1 }
-            }
-            let count = failures
-            Task { @MainActor [weak self] in
-                guard let state = self?.processes[pid], state.info.token == token else { return }
-                state.missingNotifications += count
-            }
+        let id = state.windows.first { CFEqual($0.handle.element, handle.element) }?.id ?? TargetID(process: state.info.token)
+        registrar.register(id: id, names: names) { name in
+            AXObserverAddNotification(box.observer, handle.element, name as CFString, UnsafeMutableRawPointer(bitPattern: pointer))
         }
     }
+
     private func removeObserver(_ state: ProcessState) {
+        registrar.invalidate(process: state.info.token)
         if let observer = state.observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
         state.observer = nil
     }
@@ -275,7 +267,7 @@ private struct Discovery: Sendable {
             // Structural: the window set changed, so fall through to a full re-discovery.
             let removed = state.windows.filter { CFEqual($0.handle.element, element) }.map(\.id)
             removed.forEach { titleReader.invalidate($0) }
-            state.registrations.subtract(removed); state.geometryRegistrations.subtract(removed)
+            removed.forEach { registrar.invalidate($0) }
             state.windows.removeAll { CFEqual($0.handle.element, element) }
             state.epoch &+= 1; publish()
             schedule(pid); return
@@ -377,8 +369,7 @@ private struct Discovery: Sendable {
                     let open = Set(NSApp.windows.filter { !($0 is NSPanel) && ($0.isVisible || $0.isMiniaturized) }.map(\.title))
                     state.windows.removeAll { !open.contains($0.title) }
                 }
-                state.registrations.formIntersection(Set(state.windows.map(\.id)))
-                state.geometryRegistrations.formIntersection(Set(state.windows.map(\.id)))
+                registrar.retain(process: info.token, live: Set(state.windows.map(\.id) + [TargetID(process: info.token)]))
                 let liveIDs = Set(state.windows.map(\.id))
                 for window in previousWindows where !liveIDs.contains(window.id) { titleReader.invalidate(window.id) }
                 if result.error != .success {
@@ -392,14 +383,12 @@ private struct Discovery: Sendable {
                     state.skipped = result.skipped
                     Trace.log.info("Skipped \(result.skipped, privacy: .public) nonstandard windows in \(info.name)")
                 }
-                for window in state.windows where !state.registrations.contains(window.id) {
-                    state.registrations.insert(window.id)
+                for window in state.windows {
                     register(state, handle: window.handle, names: [kAXUIElementDestroyedNotification, kAXTitleChangedNotification,
                         kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification])
                 }
                 if geometry {
-                    for window in state.windows where !state.geometryRegistrations.contains(window.id) {
-                        state.geometryRegistrations.insert(window.id)
+                    for window in state.windows {
                         register(state, handle: window.handle, names: [kAXMovedNotification, kAXResizedNotification])
                     }
                 }
@@ -784,4 +773,52 @@ func visibleGeometry(_ candidates: [GeometryCandidate], rows: [[String: Any]], o
         visible.insert(candidate.id)
     }
     return visible
+}
+
+/// Each notification has its own result. Slow IPC is serialized off-main; success
+/// and unsupported notifications stay quiet, while transient failures get a finite
+/// retry burst. Lifetime tokens reject callbacks after destruction or stop/restart.
+@MainActor final class CatalogueObserverRegistrar {
+    typealias Enqueue = (TimeInterval, @escaping @MainActor () -> Void) -> Void
+    private struct Key: Hashable { let id: TargetID; let name: String }
+    private struct Registration { let token: UUID; var finished = false; var retryAfter = Date.distantPast }
+    private var registrations: [Key:Registration] = [:]
+    private let workers: OperationQueue
+    private let enqueue: Enqueue
+    init(workers: OperationQueue, enqueue: @escaping Enqueue = { delay, action in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { action() } }
+    }) { self.workers = workers; self.enqueue = enqueue }
+    func register(id: TargetID, names: [String], add: @escaping @Sendable (String) -> AXError) {
+        for name in names {
+            let key = Key(id: id, name: name)
+            if let current = registrations[key], !current.finished || Date() < current.retryAfter { continue }
+            let token = UUID()
+            registrations[key] = Registration(token: token)
+            attempt(key, token: token, number: 0, add: add)
+        }
+    }
+    private func attempt(_ key: Key, token: UUID, number: Int, add: @escaping @Sendable (String) -> AXError) {
+        guard registrations[key]?.token == token else { return }
+        workers.addOperation { [weak self] in
+            let result = add(key.name)
+            Task { @MainActor [weak self] in
+                guard let self, registrations[key]?.token == token else { return }
+                if result == .success || result == .notificationAlreadyRegistered || result == .notificationUnsupported {
+                    registrations[key]?.finished = true; registrations[key]?.retryAfter = .distantFuture
+                } else if (result == .cannotComplete || result == .failure), number < 3 {
+                    enqueue([0.25, 1.0, 4.0][number]) { [weak self] in
+                        self?.attempt(key, token: token, number: number + 1, add: add)
+                    }
+                } else {
+                    registrations[key]?.finished = true; registrations[key]?.retryAfter = Date().addingTimeInterval(30)
+                }
+            }
+        }
+    }
+    func invalidate(_ id: TargetID) { registrations = registrations.filter { $0.key.id != id } }
+    func invalidate(process: UUID) { registrations = registrations.filter { $0.key.id.process != process } }
+    func retain(process: UUID, live: Set<TargetID>) {
+        registrations = registrations.filter { $0.key.id.process != process || live.contains($0.key.id) }
+    }
+    func reset() { registrations.removeAll() }
 }

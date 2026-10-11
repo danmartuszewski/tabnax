@@ -5,6 +5,58 @@ import ApplicationServices
 import TabnaxCore
 
 final class CataloguePerformanceTests: XCTestCase {
+    @MainActor func testRegistrationRetriesOnlyTransientFailuresAndPreservesSuccessfulSiblings() async {
+        let queue = workerQueue(), id = TargetID(process: UUID(), window: UUID())
+        var callbacks: [@MainActor () -> Void] = []
+        let retry = expectation(description: "Transient failure schedules a retry")
+        let retried = expectation(description: "Title registered on retry")
+        let calls = Locked([String:Int]())
+        let registrar = CatalogueObserverRegistrar(workers: queue) { delay, action in
+            XCTAssertEqual(delay, 0.25); callbacks.append(action); retry.fulfill()
+        }
+        let add: @Sendable (String) -> AXError = { name in
+            let count = calls.withValue { $0[name, default: 0] += 1; return $0[name]! }
+            if name == "title" && count == 1 { return .cannotComplete }
+            if name == "title" { retried.fulfill() }
+            return name == "unsupported" ? .notificationUnsupported : .success
+        }
+        registrar.register(id: id, names: ["move", "title", "unsupported"], add: add)
+        await fulfillment(of: [retry], timeout: 3)
+        callbacks.removeFirst()()
+        await fulfillment(of: [retried], timeout: 3)
+        registrar.register(id: id, names: ["move", "title", "unsupported"], add: add)
+        XCTAssertEqual(calls.withValue { $0 }, ["move": 1, "title": 2, "unsupported": 1])
+    }
+
+    @MainActor func testRegistrationDestructionAndResetCancelQueuedRetries() async {
+        for reset in [false, true] {
+            var callbacks: [@MainActor () -> Void] = []
+            let retry = expectation(description: "Retry queued")
+            let calls = Locked(0), id = TargetID(process: UUID(), window: UUID())
+            let registrar = CatalogueObserverRegistrar(workers: workerQueue()) { _, action in callbacks.append(action); retry.fulfill() }
+            registrar.register(id: id, names: ["title"]) { _ in calls.withValue { $0 += 1 }; return .cannotComplete }
+            await fulfillment(of: [retry], timeout: 3)
+            if reset { registrar.reset() } else { registrar.invalidate(id) }
+            callbacks.forEach { $0() }
+            XCTAssertEqual(calls.withValue { $0 }, 1)
+        }
+    }
+
+    @MainActor func testRegistrationTransientRetryBurstIsFinite() async {
+        var callbacks: [@MainActor () -> Void] = [], delays: [TimeInterval] = []
+        let calls = Locked(0)
+        let registrar = CatalogueObserverRegistrar(workers: workerQueue()) { delay, action in delays.append(delay); callbacks.append(action) }
+        registrar.register(id: TargetID(process: UUID()), names: ["created"]) { _ in calls.withValue { $0 += 1 }; return .cannotComplete }
+        for index in 0..<3 {
+            for _ in 0..<100 where callbacks.count <= index { try? await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertGreaterThan(callbacks.count, index)
+            guard callbacks.count > index else { return }
+            callbacks[index]()
+        }
+        for _ in 0..<100 where calls.withValue({ $0 }) < 4 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(delays, [0.25, 1, 4]); XCTAssertEqual(calls.withValue { $0 }, 4)
+    }
+
     @MainActor func testWakeRecoveryRetriesAfterAnInitiallyIncompleteWindowList() {
         var callbacks: [(TimeInterval, @MainActor () -> Void)] = []
         let recovery = CatalogueRecoveryRefresh { callbacks.append(($0, $1)) }

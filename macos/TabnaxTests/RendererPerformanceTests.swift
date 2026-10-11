@@ -11,6 +11,64 @@ final class RendererPerformanceTests: XCTestCase {
         override func draw(_ dirtyRect: NSRect) { draws += 1 }
     }
 
+    @MainActor func testLargeCataloguesMaterializeViewportAndPreserveOffscreenAccessibilityAndSelection() throws {
+        let process = UUID()
+        let targets = (0..<1000).map { index in
+            Target(id: .init(process: process, window: UUID()), app: "Large app", title: "Window \(index)",
+                   address: "j\(index)", foldAddress: "j\(index)")
+        }
+        let snapshot = CatalogueSnapshot(windows: targets, apps: [Target(id: .init(process: process), app: "Large app", title: "Large app", foldAddress: "j")])
+        for mode in DisplayMode.allCases {
+            let presenter = SwitcherPresenter(); presenter.previewOnly = true
+            presenter.previewSize = CGSize(width: 900, height: 600)
+            defer { presenter.dismiss() }
+            var state = opened(snapshot, mode: mode)
+            _ = state.handle(.beginSearch); _ = state.handle(.query("Window"))
+            presenter.present(state, icons: [:], status: "")
+            XCTAssertLessThan(targetRows(presenter).count, 128, mode.rawValue)
+            let scroll = try XCTUnwrap(descendants(presenter.embeddedView).compactMap { $0 as? NSScrollView }.first)
+            let document = try XCTUnwrap(scroll.documentView)
+            let elements = (document.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
+            XCTAssertEqual(elements.count, 1000, "Offscreen destinations remain accessible in \(mode)")
+            let last = try XCTUnwrap(elements.last)
+            last.setAccessibilityFocused(true)
+            XCTAssertNotNil(try row("j999", in: presenter))
+            XCTAssertLessThan(targetRows(presenter).count, 128)
+            _ = state.handle(.highlight(.target(targets.last!.id)))
+            presenter.present(state, icons: [:], status: "")
+            let selected = try row("j999", in: presenter)
+            XCTAssertTrue(scroll.contentView.bounds.intersects(selected.frame), "Keyboard navigation reveals offscreen target in \(mode)")
+            var choices: [(TargetID, UInt64)] = []
+            presenter.onChoose = { choices.append(($0, $1)) }
+            XCTAssertTrue(last.accessibilityPerformPress())
+            XCTAssertEqual(choices.map(\.0), [targets.last!.id]); XCTAssertEqual(choices.map(\.1), [state.session])
+            presenter.dismiss()
+            XCTAssertFalse(last.accessibilityPerformPress(), "Old accessibility entries cannot select in a dismissed session")
+        }
+    }
+
+    @MainActor func testVirtualizedRowsUpdateSearchAvailabilityAndRejectOldSessions() throws {
+        let process = UUID()
+        var targets = (0..<300).map { Target(id: .init(process: process, window: UUID()), app: "App", title: "Window \($0)", address: "j\($0)", foldAddress: "j\($0)") }
+        func snapshot() -> CatalogueSnapshot { .init(windows: targets, apps: [Target(id: .init(process: process), app: "App", title: "App", foldAddress: "j")]) }
+        let presenter = presenter(); presenter.previewOnly = true
+        defer { presenter.dismiss() }
+        var state = opened(snapshot())
+        presenter.present(state, icons: [:], status: "")
+        let scroll = try XCTUnwrap(descendants(presenter.embeddedView).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let old = try XCTUnwrap((document.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }.last)
+        targets[299].available = false; targets[299].title = "Renamed"
+        state.update(snapshot()); presenter.present(state, icons: [:], status: "")
+        XCTAssertFalse(old.accessibilityPerformPress())
+        _ = state.handle(.beginSearch); _ = state.handle(.query("Renamed"))
+        presenter.present(state, icons: [:], status: "")
+        XCTAssertEqual(targetRows(presenter).count, 1)
+        XCTAssertFalse(try row("j299", in: presenter).isEnabled)
+        presenter.dismiss(); state.cancel(); state.open(); presenter.present(state, icons: [:], status: "")
+        XCTAssertFalse(old.accessibilityPerformPress())
+    }
+
     @MainActor func testOpeningDrawsPendingContentBeforeReturningIncludingAfterDismissal() throws {
         let presenter = presenter()
         let panel = try XCTUnwrap(presenter.embeddedView.window)

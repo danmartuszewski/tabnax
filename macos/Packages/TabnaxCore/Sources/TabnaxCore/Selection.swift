@@ -95,6 +95,7 @@ public struct AddressBook: Sendable {
     /// once here instead of rebuilding fresh Strings on every address(for:)/pin(:to:) call.
     public let vocabulary: [String]
     private let vocabularySet: Set<String>
+    private var exhausted = false
     private var assigned: [TargetID: String] = [:]
     // Keep the owner of a held code: a transient catalogue omission is not a new
     // window. Storage is bounded by the same finite vocabulary as `allocated`.
@@ -136,7 +137,7 @@ public struct AddressBook: Sendable {
         if let old = held.removeValue(forKey: id) {
             assigned[id] = old; return old
         }
-        guard allocated.count < capacity else { throw AlphabetError.exhausted }
+        guard !exhausted, allocated.count < capacity else { throw AlphabetError.exhausted }
         let pool = vocabularySet
         var preferred: String?
         // Stability means retaining an assigned address, not choosing it by position.
@@ -153,7 +154,7 @@ public struct AddressBook: Sendable {
                 preferred = lowered.compactMap { $0.isLetter ? String($0) : nil }.first { pool.contains($0) && !allocated.contains($0) }
             }
         }
-        guard let code = preferred ?? vocabulary.first(where: { !allocated.contains($0) }) else { throw AlphabetError.exhausted }
+        guard let code = preferred ?? vocabulary.first(where: { !allocated.contains($0) }) else { exhausted = true; throw AlphabetError.exhausted }
         assigned[id] = code; allocated.insert(code); return code
     }
     public mutating func pin(_ id: TargetID, to code: String) throws {

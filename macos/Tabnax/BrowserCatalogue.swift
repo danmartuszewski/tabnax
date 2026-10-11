@@ -36,6 +36,7 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
     // about the address-identity reset (see `Connection.generation`) in the latter case.
     private var lastKnownLaunch: [BrowserID:(pid_t,Date?)] = [:]
     private var extensionConnections: [UUID:(BrowserID,[BrowserTabRecord],BrowserPeer)] = [:]
+    private var snapshotAssemblers: [UUID:BrowserSnapshotAssembler] = [:]
     private var extensionIDs: [UUID:[String:UUID]] = [:]
     private var routes: [TargetID:(BrowserID,BrowserTabRecord,UUID?)] = [:]
     private let worker: OperationQueue = { let q = OperationQueue(); q.maxConcurrentOperationCount = 2; q.name = "Tabnax browser adapters"; return q }()
@@ -64,6 +65,9 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
     /// Connection status can change without affecting any selectable targets.
     var onStatusChange: (() -> Void)?
     var onOutcome: ((String) -> Void)?
+    #if DEBUG
+    private(set) var searchMetadataBuildsForTesting = 0
+    #endif
     private(set) var targets: [Target] = []
     private(set) var icons: [UUID:NSImage] = [:]
     private var browserIcons: [BrowserID:NSImage] = [:]
@@ -267,6 +271,7 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
         }
     }
     private func publish() {
+        let previous = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
         var all: [Target] = []
         var nextRoutes: [TargetID:(BrowserID,BrowserTabRecord,UUID?)] = [:]
         var nextIcons: [UUID:NSImage] = [:]
@@ -282,7 +287,16 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
                 let included = preferences.includes(browser) && (preferences.range == .all || activeBrowser == browser) && (preferences.range != .activeWindow || tab.focusedWindow)
                 if !included { nextUnavailableReasons[id] = .filteredByRange }
                 else if !healthy { nextUnavailableReasons[id] = .connectionUnhealthy }
-                all.append(Target(id:id,app:browser.title,title:tab.title,address:"",available:healthy && included,group:browser.title + " · " + (tab.group ?? "Window \(tab.window)"),excluded:!included,bundleID:browser.bundleID))
+                let group = browser.title + " · " + (tab.group ?? "Window \(tab.window)")
+                if var cached = previous[id], cached.app == browser.title, cached.title == tab.title, cached.group == group {
+                    cached.available = healthy && included; cached.excluded = !included
+                    all.append(cached)
+                } else {
+                    #if DEBUG
+                    searchMetadataBuildsForTesting += 1
+                    #endif
+                    all.append(Target(id:id,app:browser.title,title:tab.title,address:"",available:healthy && included,group:group,excluded:!included,bundleID:browser.bundleID))
+                }
             }
             let live = Set(records.filter { !$0.incognito }.map(\.id))
             ids = ids.filter { live.contains($0.key) }
@@ -304,12 +318,24 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
     private func receive(_ message:BrowserMessage,peer:BrowserPeer) {
         guard let checked = try? message.validated(), let browser = checked.browser, let id = UUID(uuidString:checked.connection), !Self.builtIn.contains(browser) else { peer.close(); return }
         if checked.kind == "hello" {
-            if extensionConnections[id]?.2.id != peer.id { extensionConnections[id] = (browser,[],peer); extensionIDs[id] = nil }
+            if extensionConnections[id]?.2.id != peer.id { extensionConnections[id] = (browser,[],peer); extensionIDs[id] = nil; snapshotAssemblers[id] = nil }
             peer.send(["version":1,"kind":"configure","connection":id.uuidString,"enabled":preferences.includes(browser)])
         } else if extensionConnections[id]?.2.id != peer.id || extensionConnections[id]?.0 != browser {
             peer.close()
-        } else if checked.kind == "snapshot",let tabs = checked.tabs {
-            extensionConnections[id] = (browser,tabs,peer); status[browser] = "Connected · \(tabs.count) tabs"; publish()
+        } else if checked.kind == "snapshot" {
+            if let error = checked.error {
+                snapshotAssemblers[id] = nil
+                extensionConnections[id] = (browser,[],peer); status[browser] = error
+                onOutcome?(error); publish(); return
+            }
+            do {
+                var assembler = snapshotAssemblers[id] ?? BrowserSnapshotAssembler()
+                let tabs = try assembler.accept(checked)
+                snapshotAssemblers[id] = assembler
+                if let tabs {
+                    extensionConnections[id] = (browser,tabs,peer); status[browser] = "Connected · \(tabs.count) tabs"; publish()
+                }
+            } catch { snapshotAssemblers[id] = nil; peer.close() }
         } else if checked.kind == "result",let request = checked.request,let (target,generation) = requests[request],routes[target]?.2 == id,focusGate.withValue({ $0 == generation }) {
             requests[request] = nil
             expectedBrowser = nil
@@ -319,7 +345,7 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
     }
     private func disconnected(_ peerID:UUID) {
         for (id,value) in extensionConnections where value.2.id == peerID {
-            extensionConnections[id] = nil; extensionIDs[id] = nil
+            extensionConnections[id] = nil; extensionIDs[id] = nil; snapshotAssemblers[id] = nil
             // Firefox/Zen currently run the companion as a temporary add-on (see
             // BrowserCompanion/SETUP.html): it unloads whenever the browser quits and must be
             // reloaded by hand via about:debugging — reopening the browser alone won't restore
@@ -471,6 +497,9 @@ private final class CompiledScripts: @unchecked Sendable {
 
 #if DEBUG
 extension BrowserCatalogue {
+    func receiveForTesting(_ message: BrowserMessage, peer: BrowserPeer) {
+        precondition(!observesSystem); receive(message, peer: peer)
+    }
     /// Isolated adapter fixtures: no bridge, browser discovery or Apple events.
     func seedForTesting(_ browser:BrowserID, tabs:[BrowserTabRecord]) {
         precondition(!observesSystem)

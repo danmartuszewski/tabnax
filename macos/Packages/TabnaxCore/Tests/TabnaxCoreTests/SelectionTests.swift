@@ -123,3 +123,21 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
     #expect(state.handle(.letter("z")) == .selected(app.id))
     state.open(); state.update(.init()); #expect(state.select(app.id) == .none)
 }
+
+@Test func exhaustedBookPreservesHeldCodesPinsReservationsAndValueCopies() throws {
+    var book = try AddressBook(alphabet: "abcdef")
+    let ids = book.vocabulary.map { _ in TargetID(process: UUID(), window: UUID()) }
+    let codes = try ids.map { try book.address(for: $0, name: "Example") }
+    let unknown = TargetID(process: UUID(), window: UUID())
+    for _ in 0..<20 { #expect(throws: AlphabetError.exhausted) { try book.address(for: unknown, name: "Long title") } }
+    var copy = book
+    book.retain(live: [])
+    #expect(try book.address(for: ids[0]) == codes[0])
+    #expect(try copy.address(for: ids[1]) == codes[1])
+    #expect(throws: SettingsError.self) { try book.pin(unknown, to: codes[0]) }
+    let app = TargetID(process: UUID())
+    try book.reserveApp(app, letter: "z")
+    #expect(try book.address(for: app) == "z")
+    copy = try AddressBook(alphabet: "abcdef")
+    #expect(!(try copy.address(for: unknown)).isEmpty)
+}

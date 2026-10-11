@@ -11,7 +11,7 @@ async function run(source) {
   const browser = {runtime:{connectNative:()=>port},tabs:{get:async id=>({...tabs.get(id)}),update:async(id,opts)=>{ selected.push(id); for(const t of tabs.values()) if(t.windowId===tabs.get(id).windowId)t.active=t.id===id; return tabs.get(id); }},windows:{getAll:async()=>{reads++;return [...windows.values()].map(w=>({...w,tabs:[...tabs.values()].filter(t=>t.windowId===w.id)}));},get:async id=>({...windows.get(id)}),update:async(id,opts)=>{focus.push(id);for(const w of windows.values())w.focused=w.id===id;return windows.get(id);}}};
   for(const name of ['onCreated','onUpdated','onRemoved','onMoved','onAttached','onDetached','onActivated'])browser.tabs[name]=event();
   for(const name of ['onFocusChanged','onCreated','onRemoved'])browser.windows[name]=event();
-  const context = vm.createContext({browser,tabnaxSafariAPI:browser,crypto:{randomUUID},setTimeout(){},structuredClone});
+  const context = vm.createContext({browser,tabnaxSafariAPI:browser,crypto:{randomUUID},setTimeout(){},clearTimeout(){},TextEncoder,structuredClone});
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,source),'utf8'),context);
   assert.equal(reads,0,'No tab read before native app configuration');
   const connection=posted[0].connection; assert.equal(posted[0].kind,'hello');
@@ -37,4 +37,4 @@ async function run(source) {
   assert.equal(posted.find(m=>m.request==='moved').selected,true);
   console.log(source + ' companion checks passed: handshake, privacy, duplicate titles, exact selection, focus, stale generation, disable/re-enable, cancellation and tab movement.');
 }
-run('../background.js').then(()=>run('../../SafariCompanion/Resources/background.js')).catch(e=>{console.error(e);process.exitCode=1});
+run('../background.js').then(()=>run('../../SafariCompanion/Resources/background.js')).then(()=>require('./lifecycle.test.cjs')()).catch(e=>{console.error(e);process.exitCode=1});

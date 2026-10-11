@@ -109,6 +109,8 @@ private final class Canvas: NSView {
     var rules: [(rect: CGRect, color: NSColor)] = [] {
         didSet { if !rules.elementsEqual(oldValue, by: { $0.rect == $1.rect && $0.color == $1.color }) { needsDisplay = true } }
     }
+    var accessibilityContent: (() -> [Any])?
+    override func accessibilityChildren() -> [Any]? { accessibilityContent?() ?? super.accessibilityChildren() }
     var onAppearanceChanged: (() -> Void)?
     override var isFlipped: Bool { true }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); onAppearanceChanged?() }
@@ -166,6 +168,41 @@ private class SessionButton: NSButton {
     }
     @objc func press() { if trackingPress { pressedAction?() } else { onPress?() } }
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; onPress?(); return true }
+}
+private final class NotificationLease: @unchecked Sendable {
+    let token: NSObjectProtocol
+    init(_ token: NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
+}
+/// Offscreen destinations remain discoverable to VoiceOver without native row views.
+@MainActor private final class VirtualAccessibilityActions {
+    var press: (() -> Bool)?
+    var reveal: (() -> Bool)?
+    var screenFrame: (() -> NSRect)?
+}
+private final class VirtualTargetElement: NSAccessibilityElement, @unchecked Sendable {
+    private let actions: VirtualAccessibilityActions
+    init(actions: VirtualAccessibilityActions) { self.actions = actions; super.init() }
+    @MainActor var press: (() -> Bool)? { get { actions.press } set { actions.press = newValue } }
+    @MainActor var reveal: (() -> Bool)? { get { actions.reveal } set { actions.reveal = newValue } }
+    @MainActor var screenFrame: (() -> NSRect)? { get { actions.screenFrame } set { actions.screenFrame = newValue } }
+    private func onMain<T: Sendable>(_ work: @MainActor @Sendable () -> T) -> T {
+        if Thread.isMainThread { return MainActor.assumeIsolated(work) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        let actions = actions
+        return onMain { actions.press?() ?? false }
+    }
+    override func setAccessibilityFocused(_ focused: Bool) {
+        let actions = actions
+        onMain { if focused { _ = actions.reveal?() } }
+        super.setAccessibilityFocused(focused)
+    }
+    override func accessibilityFrame() -> NSRect {
+        let actions = actions
+        return onMain { actions.screenFrame?() ?? .zero }
+    }
 }
 private final class ActionButton: SessionButton {
     convenience init(_ title: String, action: @escaping () -> Void) {
@@ -459,6 +496,20 @@ struct SwitcherDisplay: Equatable {
     private let body = Canvas()
     private var rows: [TargetID: TargetRow] = [:]
     private var desiredBodyViews: [NSView] = []
+    private struct VirtualRow {
+        let target: Target
+        let frame: CGRect
+        let address: String?
+        let outline: NSColor?
+        let radius: CGFloat
+        let tile: Bool
+    }
+    private var virtualRows: [VirtualRow] = []
+    private var virtualElements: [TargetID:VirtualTargetElement] = [:]
+    private var virtualizing = false
+    private var layingOutBody = false
+    private var recycledRows: [TargetRow] = []
+    private var scrollObserver: NotificationLease?
     private var preparationTask: Task<Void, Never>?
     private var preparationGeneration: UInt64 = 0
     private var pendingPreparation: (snapshot: CatalogueSnapshot, icons: [UUID: NSImage])?
@@ -564,6 +615,12 @@ struct SwitcherDisplay: Equatable {
         search.sendsSearchStringImmediately = true
         search.setAccessibilityLabel(String(localized: "Search windows or apps")); search.identifier = .init("switcher-search")
         scroll.documentView = body; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationLease(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+            object: scroll.contentView, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.materializeViewport() }
+            })
+        body.accessibilityContent = { [weak self] in self?.virtualAccessibilityChildren() ?? [] }
         statusBanner.isHidden = true
         for view in [hint, search, scroll, footer, statusBanner, searchButton, backButton, closeButton, helpButton, actionsButton] { content.addSubview(view) }
         searchButton.onPress = { [weak self] in
@@ -738,7 +795,7 @@ struct SwitcherDisplay: Equatable {
         if let movement = wheel.navigate(region:region,phase:phase,delta:-event.scrollingDeltaY,precise:event.hasPreciseScrollingDeltas,momentum:!event.momentumPhase.isEmpty,horizontal:event.scrollingDeltaX) {
             let (region,steps) = movement
             let navigable = Set(lastState.navigationItems.map(\.action))
-            let actions = body.subviews.compactMap { $0 as? SessionButton }.filter { button in
+            var actions = body.subviews.compactMap { $0 as? SessionButton }.filter { button in
                 guard button.isEnabled,let action = button.navigationAction else { return false }
                 if lastState.mode == .fold {
                     let isFamily = button.accessibilityIdentifier().hasPrefix("family-")
@@ -746,6 +803,10 @@ struct SwitcherDisplay: Equatable {
                 }
                 return navigable.contains(action)
             }.compactMap(\.navigationAction)
+            if virtualizing && region != "family" {
+                actions = lastState.navigationItems.map(\.action)
+                if lastState.mode == .fold { actions = virtualRows.filter { $0.target.available }.map { .target($0.target.id) } }
+            }
             if !actions.isEmpty {
                 let index = actions.firstIndex(where: { $0 == frameHighlight }) ?? (steps > 0 ? -1 : actions.count)
                 send(.highlight(actions[max(0,min(actions.count-1,index+steps))]))
@@ -879,12 +940,13 @@ struct SwitcherDisplay: Equatable {
         if view.superview !== body { body.addSubview(view) }
     }
     private func reconcileBodyViews() {
-        let wanted = Set(desiredBodyViews.map(ObjectIdentifier.init))
+        let desired = virtualizing ? desiredBodyViews + body.subviews.filter { $0 is TargetRow } : desiredBodyViews
+        let wanted = Set(desired.map(ObjectIdentifier.init))
         for view in body.subviews where !wanted.contains(ObjectIdentifier(view)) { view.removeFromSuperview() }
         // Subview order is also the mouse-wheel navigation order. Only touch it when
         // identities/order really changed, retaining AppKit tracking and layout state.
-        if body.subviews.map(ObjectIdentifier.init) != desiredBodyViews.map(ObjectIdentifier.init) {
-            body.subviews = desiredBodyViews
+        if body.subviews.map(ObjectIdentifier.init) != desired.map(ObjectIdentifier.init) {
+            body.subviews = desired
         }
         desiredBodyViews.removeAll(keepingCapacity: true)
     }
@@ -1056,6 +1118,9 @@ struct SwitcherDisplay: Equatable {
             for button in [backButton, helpButton, closeButton, actionsButton] { button.contentTintColor = secondaryText }
         }
         placeControls(at: height)
+        layingOutBody = true
+        virtualizing = !embedded && frameDisplayTargets.count > 128
+        virtualRows.removeAll(keepingCapacity: true)
         desiredBodyViews.removeAll(keepingCapacity: true)
         frameRules.removeAll(keepingCapacity: true)
         labelCursor = 0; imageCursor = 0
@@ -1135,7 +1200,7 @@ struct SwitcherDisplay: Equatable {
                     plaques[target.id] = plaque; plaque.onKey = { [weak self] in _ = self?.localKey($0) }
                     // The row is the plaque's whole surface, so it carries the plaque's radius and
                     // outline; the clear wrapper only hosts it inside the transparent window.
-                    let row = row(target, state: state, icons: icons, outline: content.outline, radius: 9, plaque: sharedBeaconBank)
+                    let row = row(target, state: state, icons: icons, outline: content.outline, radius: 9, plaque: true)
                     let plaqueSurface = (plaque.contentView as? ThemeSurfaceView) ?? ThemeSurfaceView(contents: Canvas())
                     let wrapper = plaqueSurface.contents as! Canvas
                     if row.superview !== wrapper { wrapper.addSubview(row) }
@@ -1210,8 +1275,12 @@ struct SwitcherDisplay: Equatable {
             case .target(let id): selected = rows[id]
             case .branch(let code): selected = state.mode == .fold ? familyButtons[code] : branchTiles[code]
             }
-            if let selected, selected.superview === body { body.scrollToVisible(selected.frame) }
+            if case .target(let id) = highlight, let item = virtualRows.first(where: { $0.target.id == id }) {
+                body.scrollToVisible(item.frame)
+            } else if let selected, selected.superview === body { body.scrollToVisible(selected.frame) }
         }
+        layingOutBody = false
+        materializeViewport()
         if opening && !embedded && !previewOnly {
             // Ordering is not drawing. In particular, after a long hidden interval AppKit
             // still owes us layout/backing-store work. Submit it before the caller queues
@@ -1273,7 +1342,7 @@ struct SwitcherDisplay: Equatable {
     /// `outline` turns the row into a card: a bordered surface for rows that stand on their own
     /// (tiles, shelves, plaques) rather than reading as lines of one list.
     private func row(_ target: Target, state: SelectionState, icons: [UUID: NSImage], addressOverride: String? = nil, outline: NSColor? = nil, radius: CGFloat = 7, tile: Bool = false, plaque: Bool = false) -> TargetRow {
-        let row = (plaque ? plaqueRows[target.id] : rows[target.id]) ?? TargetRow()
+        let row = (plaque ? plaqueRows[target.id] : rows[target.id]) ?? (!plaque && !recycledRows.isEmpty ? recycledRows.removeLast() : TargetRow())
         if plaque { plaqueRows[target.id] = row } else { rows[target.id] = row }
         row.onPress = { [weak self] in
             guard let self, !peerMenuTracking, !trackingMenu, lastState.active, lastState.session == state.session else { return }
@@ -1292,6 +1361,63 @@ struct SwitcherDisplay: Equatable {
                  typed: typed, current: target.id == state.focusHistory.current, outline: outline, radius: radius,
                  containsMinimizedWindows: target.id.window == nil && frameMinimizedOwners.contains(target.groupOwner))
         return row
+    }
+    private func placeRow(_ target: Target, frame: CGRect, state: SelectionState, icons: [UUID:NSImage],
+                          address: String? = nil, outline: NSColor? = nil, radius: CGFloat = 7, tile: Bool = false) {
+        if virtualizing {
+            virtualRows.append(VirtualRow(target: target, frame: frame, address: address, outline: outline, radius: radius, tile: tile))
+        } else {
+            let view = row(target, state: state, icons: icons, addressOverride: address, outline: outline, radius: radius, tile: tile)
+            view.frame = frame; attachToBody(view)
+        }
+    }
+    private func materializeViewport() {
+        guard virtualizing, !layingOutBody, lastState.active else { return }
+        let viewport = scroll.contentView.bounds.insetBy(dx: 0, dy: -rowStride * 2)
+        let visible = virtualRows.filter { $0.frame.intersects(viewport) || frameHighlight == .target($0.target.id) }
+        let wanted = Set(visible.map { $0.target.id })
+        for (id, view) in rows where !wanted.contains(id) {
+            view.removeFromSuperview(); rows[id] = nil
+            view.onPress = nil; view.onHover = nil
+            if recycledRows.count < 128 { recycledRows.append(view) }
+        }
+        let scaffolding = body.subviews.filter { !($0 is TargetRow) }
+        var views = scaffolding
+        for item in visible {
+            let view = row(item.target, state: lastState, icons: lastIcons, addressOverride: item.address,
+                           outline: item.outline, radius: item.radius, tile: item.tile)
+            view.frame = item.frame; views.append(view)
+        }
+        if body.subviews.map(ObjectIdentifier.init) != views.map(ObjectIdentifier.init) { body.subviews = views }
+    }
+    private func virtualAccessibilityChildren() -> [Any] {
+        guard virtualizing else { return body.subviews }
+        let session = lastState.session
+        let elements: [Any] = virtualRows.map { item in
+            let element = virtualElements[item.target.id] ?? VirtualTargetElement(actions: VirtualAccessibilityActions())
+            virtualElements[item.target.id] = element
+            element.setAccessibilityParent(body); element.setAccessibilityRole(.button)
+            element.setAccessibilityIdentifier("target-" + item.target.address)
+            let status = !item.target.available ? "Unavailable" : item.target.minimized ? "Minimized" : item.target.hidden ? "Hidden app" : item.target.elsewhere ? "Elsewhere" : ""
+            element.setAccessibilityLabel([item.target.address.uppercased(), item.target.app, item.target.title, status].filter { !$0.isEmpty }.joined(separator: ", "))
+            element.setAccessibilityEnabled(item.target.available)
+            element.setAccessibilityValue(frameHighlight == .target(item.target.id) ? "Selected" : "")
+            element.press = { [weak self] in
+                guard let self, lastState.active, lastState.session == session, !trackingMenu, !peerMenuTracking,
+                      virtualRows.contains(where: { $0.target.id == item.target.id && $0.target.available }) else { return false }
+                onChoose?(item.target.id, session); return true
+            }
+            element.reveal = { [weak self] in
+                guard let self, lastState.active, lastState.session == session else { return false }
+                body.scrollToVisible(item.frame); materializeViewport(); return true
+            }
+            element.screenFrame = { [weak self] in
+                guard let self, let window = body.window else { return .zero }
+                return window.convertToScreen(body.convert(item.frame, to: nil))
+            }
+            return element
+        }
+        return body.subviews.filter { !($0 is TargetRow) } + elements
     }
     /// `section` is the quiet, letter-spaced caption that names a group of rows; plain labels
     /// stay at reading size for messages and app names.
@@ -1320,8 +1446,7 @@ struct SwitcherDisplay: Equatable {
     private func grid(_ targets: [Target], width: CGFloat, y: CGFloat, columns: Int, state: SelectionState, icons: [UUID: NSImage], outline: NSColor? = nil) -> CGFloat {
         let gap: CGFloat = 8, cellWidth = (width - CGFloat(columns-1)*gap)/CGFloat(columns)
         for (i, target) in targets.enumerated() {
-            let row = row(target, state: state, icons: icons, outline: outline); attachToBody(row)
-            row.frame = CGRect(x: CGFloat(i%columns)*(cellWidth+gap), y: y+CGFloat(i/columns)*rowStride, width: cellWidth, height: rowHeight)
+            placeRow(target, frame: CGRect(x: CGFloat(i%columns)*(cellWidth+gap), y: y+CGFloat(i/columns)*rowStride, width: cellWidth, height: rowHeight), state: state, icons: icons, outline: outline)
         }
         return y + CGFloat((targets.count+columns-1)/columns)*rowStride
     }
@@ -1378,8 +1503,7 @@ struct SwitcherDisplay: Equatable {
                 // A quiet rule makes the app heading readable across glass and solid surfaces.
                 frameRules.append((CGRect(x:x+7,y:y+header-3,width:max(0,w-14),height:1),hairline))
                 for (i, target) in children.enumerated() {
-                    let row = row(target, state: state, icons: icons); attachToBody(row)
-                    row.frame = CGRect(x: x, y: y+header+CGFloat(i)*rowStride, width: w, height: rowHeight)
+                    placeRow(target, frame: CGRect(x: x, y: y+header+CGFloat(i)*rowStride, width: w, height: rowHeight), state: state, icons: icons)
                 }
                 maxHeight = max(maxHeight, header+CGFloat(children.count)*rowStride)
             }
@@ -1397,8 +1521,7 @@ struct SwitcherDisplay: Equatable {
         if state.query != nil {
             // Search results stay on the same tile grid instead of collapsing into a list.
             for (i, target) in frameMatches.enumerated() {
-                let row = row(target, state: state, icons: icons, outline: cardLine, radius: 9, tile: true); attachToBody(row)
-                row.frame = CGRect(x: CGFloat(i%columns)*(w+10), y: CGFloat(i/columns)*(tileHeight+10), width: w, height: tileHeight)
+                placeRow(target, frame: CGRect(x: CGFloat(i%columns)*(w+10), y: CGFloat(i/columns)*(tileHeight+10), width: w, height: tileHeight), state: state, icons: icons, outline: cardLine, radius: 9, tile: true)
             }
             return CGFloat((frameMatches.count+columns-1)/columns)*(tileHeight+10)
         }
@@ -1418,7 +1541,7 @@ struct SwitcherDisplay: Equatable {
                 // A closed assigned app's cell falls through to the held-slot branch below:
                 // its letter still launches it, but no tile names it until it's running.
                 if let target = cell.target, target.isRunning {
-                    let row = row(target, state: state, icons: icons, outline: cardLine, radius: 9, tile: true); attachToBody(row); row.frame = rect
+                    placeRow(target, frame: rect, state: state, icons: icons, outline: cardLine, radius: 9, tile: true)
                 } else {
                     let detail = detail(for: cell)
                     let button = branchTiles[cell.address] ?? BranchTile(address: cell.address.uppercased(), detail: detail) { [weak self] in self?.onKey?(.prefix(cell.address),state.session) }
@@ -1607,8 +1730,7 @@ struct SwitcherDisplay: Equatable {
             // identities instead: letters enter text there and Return selects the result.
             let suffix = target.address.hasPrefix(family.foldAddress) ? String(target.address.dropFirst(family.foldAddress.count)) : target.address
             let addressOverride = !searching && !suffix.isEmpty ? suffix : nil
-            let row = row(target, state: state, icons: icons, addressOverride: addressOverride, outline: cardLine, radius: 8, tile: compact); attachToBody(row)
-            row.frame = CGRect(x: spine+8, y: headingHeight+CGFloat(i)*(childHeight+8), width: width-spine-8, height: childHeight)
+            placeRow(target, frame: CGRect(x: spine+8, y: headingHeight+CGFloat(i)*(childHeight+8), width: width-spine-8, height: childHeight), state: state, icons: icons, address: addressOverride, outline: cardLine, radius: 8, tile: compact)
         }
         let height = headingHeight+max(CGFloat(families.count)*familyStride, CGFloat(children.count)*(childHeight+8))
         // The spine and the open app's windows are two panes; a rule between them says so.
@@ -1645,8 +1767,7 @@ struct SwitcherDisplay: Equatable {
             label(caption, x: x, y: y, width: w, section: true)
             let cardFrame = CGRect(x: x, y: y+sectionHeight, width: w, height: pairHeight)
             if let target {
-                let row = row(target, state: state, icons: icons, outline: target.id == previous?.id ? returnLine : cardLine, radius: 10, tile: !stacked); attachToBody(row)
-                row.frame = cardFrame
+                placeRow(target, frame: cardFrame, state: state, icons: icons, outline: target.id == previous?.id ? returnLine : cardLine, radius: 10, tile: !stacked)
             } else {
                 let placeholder = Canvas(frame: cardFrame)
                 placeholder.fill = themeRowFill(tokens, card: true); placeholder.cornerRadius = 10; placeholder.outline = cardLine
@@ -1675,6 +1796,7 @@ struct SwitcherDisplay: Equatable {
         desktopSpotlight.dismiss()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor); self.mouseMonitor = nil }
         lastState.cancel()
+        virtualRows.removeAll(); virtualElements.removeAll(); virtualizing = false
         onSurfaces?([]); wheel.reset(); shownMode = nil
         panel.close(); plaques.values.forEach { $0.close() }; plaques.removeAll(); plaqueRows.removeAll(); previouslySearching = false; sessionHeight = 0
     }
