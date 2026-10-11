@@ -269,4 +269,65 @@ final class RendererPerformanceTests: XCTestCase {
         XCTAssertNotNil(try field("Latest Alpha", in: current))
         XCTAssertFalse(presenter.embeddedView.window?.isVisible ?? true)
     }
+
+    @MainActor func testHiddenPreparationPreservesRetainedSelectionAndCardStyling() async throws {
+        var snapshot = fixture()
+        let presenter = presenter(); presenter.previewOnly = true
+        presenter.settings.mode = .lattice
+        defer { presenter.dismiss() }
+        let state = opened(snapshot, mode: .lattice)
+        presenter.present(state, icons: [:], status: "")
+        let selected = try row("k", in: presenter)
+        XCTAssertEqual(selected.accessibilityValue() as? String, "Selected")
+        let border = selected.layer?.borderWidth, fill = selected.layer?.backgroundColor
+        let parent = selected.superview, frame = selected.frame
+        presenter.dismiss()
+
+        snapshot.windows[1].title = "Renamed while hidden"
+        await presenter.prepare(snapshot, icons: [:])?.value
+
+        XCTAssertTrue(selected.superview === parent)
+        XCTAssertEqual(selected.frame, frame)
+        XCTAssertEqual(selected.accessibilityValue() as? String, "Selected")
+        XCTAssertEqual(selected.layer?.borderWidth, border)
+        XCTAssertEqual(selected.layer?.backgroundColor, fill)
+        XCTAssertNotNil(try field("Renamed while hidden", in: selected))
+        XCTAssertFalse(presenter.embeddedView.window?.isVisible ?? true)
+    }
+
+    @MainActor func testCatalogueUpdatesSharePreparationAndConsumeLatestMetadata() async throws {
+        var snapshot = fixture()
+        let presenter = presenter(); presenter.previewOnly = true
+        defer { presenter.dismiss() }
+        presenter.present(opened(snapshot), icons: [:], status: "")
+        let retained = try row("ij", in: presenter)
+        presenter.dismiss()
+
+        snapshot.windows[0].title = "Earlier title"
+        let first = try XCTUnwrap(presenter.prepare(snapshot, icons: [:]))
+        snapshot.windows[0].title = "Latest hidden title"
+        snapshot.windows[0].available = false
+        _ = presenter.prepare(snapshot, icons: [:])
+        XCTAssertFalse(first.isCancelled, "Updates must not restart the preparation delay.")
+        await first.value
+
+        XCTAssertNotNil(try field("Latest hidden title", in: retained))
+        XCTAssertFalse(retained.isEnabled)
+        XCTAssertFalse(presenter.embeddedView.window?.isVisible ?? true)
+    }
+
+    @MainActor func testSettingsChangeCancelsCoalescedPreparation() async throws {
+        var snapshot = fixture()
+        let presenter = presenter(); presenter.previewOnly = true
+        defer { presenter.dismiss() }
+        let pending = try XCTUnwrap(presenter.prepare(snapshot, icons: [:]))
+        snapshot.windows[0].title = "Queued title"
+        _ = presenter.prepare(snapshot, icons: [:])
+        presenter.settings.mode = .lattice
+        XCTAssertTrue(pending.isCancelled)
+        await pending.value
+        await presenter.prepare(snapshot, icons: [:])?.value
+        presenter.present(opened(snapshot, mode: .lattice), icons: [:], status: "")
+        XCTAssertNotNil(try field("Queued title", in: row("j", in: presenter)))
+    }
 }

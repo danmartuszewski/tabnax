@@ -461,6 +461,7 @@ struct SwitcherDisplay: Equatable {
     private var desiredBodyViews: [NSView] = []
     private var preparationTask: Task<Void, Never>?
     private var preparationGeneration: UInt64 = 0
+    private var pendingPreparation: (snapshot: CatalogueSnapshot, icons: [UUID: NSImage])?
     private var plaques: [TargetID: SwitcherPanel] = [:]
     let desktopSpotlight = DesktopSpotlight()
     private var familyButtons: [String: ActionButton] = [:]
@@ -821,39 +822,47 @@ struct SwitcherDisplay: Equatable {
     }
     /// Warms reusable row content without opening a session, fixing placement, ordering a
     /// window, installing input monitors, or announcing anything to accessibility clients.
-    /// Each batch yields to input; a newer catalogue or actual presentation cancels it.
+    /// Each batch yields to input. Catalogue changes replace the pending snapshot without
+    /// restarting the delay or interrupting progress; presentation/settings changes cancel it.
     @discardableResult func prepare(_ snapshot: CatalogueSnapshot, icons: [UUID: NSImage]) -> Task<Void, Never>? {
         guard !embedded, !lastState.active else { return nil }
-        cancelPreparation()
+        pendingPreparation = (snapshot, icons)
+        if let preparationTask { return preparationTask }
         let generation = preparationGeneration
-        var state = SelectionState(); state.configure(mode: settings.mode); state.update(snapshot)
-        // Bound retained preparation for large tab catalogues. First-use rows beyond the
-        // cache remain correct and are built by the ordinary layout when needed.
-        let targets = Array(state.displayTargets.prefix(128))
         let appearance = settings.appearance
         let task = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(40))
             guard let self, !Task.isCancelled, generation == preparationGeneration, !lastState.active else { return }
             let native = appearance.source == .system ? content.effectiveAppearance : NSAppearance(named: appearance.source == .dark ? .darkAqua : .aqua)!
             let palette = ThemeTokens.resolve(appearance, dark: native.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-            let live = Set(state.targets.map(\.id))
-            rows = rows.filter { live.contains($0.key) }
-            var index = 0
-            while index < targets.count {
+            while let pending = pendingPreparation {
                 guard !Task.isCancelled, generation == preparationGeneration, !lastState.active else { return }
-                let started = CACurrentMediaTime()
-                repeat {
-                    let target = targets[index]
-                    let row = rows[target.id] ?? TargetRow(); rows[target.id] = row
-                    row.style = appearance; row.compact = false
-                    row.grouped = state.mode == .canopy || state.mode == .fold
-                    // Never change the layout of an attached, retained row while hidden.
-                    if row.superview == nil { row.frame = CGRect(x: 0, y: 0, width: 260, height: rowHeight) }
-                    row.bind(target, image: icons[target.id.process], matches: true, selected: false, tokens: palette)
-                    row.layoutSubtreeIfNeeded()
-                    index += 1
-                } while index < targets.count && CACurrentMediaTime()-started < 0.002
-                if index < targets.count { try? await Task.sleep(for: .milliseconds(1)) }
+                pendingPreparation = nil
+                var state = SelectionState(); state.configure(mode: settings.mode); state.update(pending.snapshot)
+                // Bound retained preparation for large tab catalogues. Finish this bounded
+                // pass before consuming newer metadata so frequently changing titles cannot
+                // starve rows at the end of the catalogue.
+                let targets = Array(state.displayTargets.prefix(128))
+                let live = Set(state.targets.map(\.id))
+                rows = rows.filter { live.contains($0.key) }
+                var index = 0
+                while index < targets.count {
+                    guard !Task.isCancelled, generation == preparationGeneration, !lastState.active else { return }
+                    let started = CACurrentMediaTime()
+                    repeat {
+                        let target = targets[index]
+                        let row = rows[target.id] ?? TargetRow(); rows[target.id] = row
+                        row.style = appearance; row.compact = false
+                        row.grouped = state.mode == .canopy || state.mode == .fold
+                        // Never change the layout of an attached, retained row while hidden.
+                        if row.superview == nil { row.frame = CGRect(x: 0, y: 0, width: 260, height: rowHeight) }
+                        row.prepare(target, image: pending.icons[target.id.process], tokens: palette)
+                        row.layoutSubtreeIfNeeded()
+                        index += 1
+                    } while index < targets.count && CACurrentMediaTime()-started < 0.002
+                    if index < targets.count { try? await Task.sleep(for: .milliseconds(1)) }
+                }
+                if pendingPreparation != nil { try? await Task.sleep(for: .milliseconds(1)) }
             }
             if generation == preparationGeneration { preparationTask = nil }
         }
@@ -863,6 +872,7 @@ struct SwitcherDisplay: Equatable {
     private func cancelPreparation() {
         preparationGeneration &+= 1
         preparationTask?.cancel(); preparationTask = nil
+        pendingPreparation = nil
     }
     private func attachToBody(_ view: NSView) {
         desiredBodyViews.append(view)
@@ -1858,6 +1868,15 @@ private final class TargetRow: SessionButton {
                                      width: minimizedSize, height: minimizedSize)
         // A tile's icon sits in the corner the dot would need, so only list rows carry it.
         currentDot.frame = CGRect(x: 2, y: (h-4)/2, width: 4, height: 4); currentDot.isHidden = tile || !isCurrent
+    }
+    /// Refresh hidden metadata without resetting the retained presentation's highlight,
+    /// outline or address treatment. Opening will bind the actual new session state.
+    func prepare(_ target: Target, image: NSImage?, tokens: ThemeTokens) {
+        bind(target, image: image,
+             matches: binding?.matches ?? true, selected: binding?.selected ?? false, tokens: tokens,
+             addressOverride: binding?.addressOverride, typed: binding?.typed ?? 0,
+             current: binding?.current ?? false, outline: binding?.outline, radius: binding?.radius ?? 7,
+             containsMinimizedWindows: binding?.containsMinimizedWindows ?? false)
     }
     func bind(_ target: Target, image: NSImage?, matches: Bool, selected: Bool, tokens: ThemeTokens, addressOverride: String? = nil,
               typed: Int = 0, current: Bool = false, outline: NSColor? = nil, radius: CGFloat = 7,
