@@ -44,16 +44,26 @@ final class CataloguePerformanceTests: XCTestCase {
 
     @MainActor func testRegistrationTransientRetryBurstIsFinite() async {
         var callbacks: [@MainActor () -> Void] = [], delays: [TimeInterval] = []
-        let calls = Locked(0)
-        let registrar = CatalogueObserverRegistrar(workers: workerQueue()) { delay, action in delays.append(delay); callbacks.append(action) }
-        registrar.register(id: TargetID(process: UUID()), names: ["created"]) { _ in calls.withValue { $0 += 1 }; return .cannotComplete }
-        for index in 0..<3 {
-            for _ in 0..<100 where callbacks.count <= index { try? await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertGreaterThan(callbacks.count, index)
-            guard callbacks.count > index else { return }
+        let retries = (1...3).map { expectation(description: "Retry \($0) scheduled") }
+        let calls = Locked(0), queue = workerQueue(), lastAttempt = expectation(description: "Last attempt made")
+        let registrar = CatalogueObserverRegistrar(workers: queue) { delay, action in
+            delays.append(delay); callbacks.append(action)
+            if delays.count <= retries.count { retries[delays.count - 1].fulfill() }
+        }
+        registrar.register(id: TargetID(process: UUID()), names: ["created"]) { _ in
+            if calls.withValue({ $0 += 1; return $0 }) == 4 { lastAttempt.fulfill() }
+            return .cannotComplete
+        }
+        for index in retries.indices {
+            await fulfillment(of: [retries[index]], timeout: 3)
+            guard callbacks.indices.contains(index) else { return }
             callbacks[index]()
         }
-        for _ in 0..<100 where calls.withValue({ $0 }) < 4 { try? await Task.sleep(for: .milliseconds(10)) }
+        await fulfillment(of: [lastAttempt], timeout: 3)
+        // Let the result of the last attempt reach the main actor, where a further retry would be scheduled.
+        let finished = expectation(description: "Last attempt finished")
+        queue.addBarrierBlock { Task { @MainActor in finished.fulfill() } }
+        await fulfillment(of: [finished], timeout: 3)
         XCTAssertEqual(delays, [0.25, 1, 4]); XCTAssertEqual(calls.withValue { $0 }, 4)
     }
 

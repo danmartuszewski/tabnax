@@ -127,6 +127,7 @@ Each area has its own README. Native paths remain stable for Xcode and existing 
 ```sh
 make check         # Public-file policy, docs/site links, JS and Python checks
 make test-core     # Pure Swift models (macOS / Swift 6)
+make test-quiet    # Core + native tests that open no windows
 make test-native   # Core + native XCTest contracts (Xcode)
 make test-ui       # Includes interactive XCUITest scenarios
 make audit        # Candidate-file and full Git-history Gitleaks scan

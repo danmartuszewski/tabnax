@@ -217,7 +217,7 @@ private func sourceWithWindows(_ apps: [Target]) -> CatalogueSnapshot {
     var selection = SelectionPreferences(); selection.choose(.all)
     var session = LabelSession(selection: selection)
     _ = session.map(source)
-    try session.pin(source.windows[0].id, code: "gx", fold: true)
+    try session.pin(source.windows[0].id, code: "gx", namespace: .fold)
     let before = session.map(source)
     selection.appShortcuts.enabled = true; selection.appShortcuts.assignments = [shortcut("Ghostty", "g")]
     #expect(throws: (any Error).self) { try session.changing(to: selection, source: source) }

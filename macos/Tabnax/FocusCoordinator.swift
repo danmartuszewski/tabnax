@@ -26,11 +26,19 @@ final class FocusCoordinator: @unchecked Sendable {
         var previewID: TargetID?
         var previewedID: TargetID?
         var previewActivationPIDs = Set<pid_t>()
+        /// The app this generation has already asked macOS to bring forward.
+        var dispatchedPID: pid_t?
+        /// A replaced switch whose activation was already on its way. Its notification is ours,
+        /// not the user changing apps, and is ignored once.
+        var superseded: (pid: pid_t, deadline: ContinuousClock.Instant)?
         /// The generation whose late repair was called off by the user typing.
         var repairDisarmed: UInt64?
     }
     private let state = Locked(State())
     private let queue = DispatchQueue(label: "Tabnax reserved focus", qos: .userInteractive)
+    /// Reads that only check on a target. A slow app answers here without holding up the
+    /// next switch; anything that raises or sets focus stays on `queue`.
+    private let probeQueue = DispatchQueue(label: "Tabnax focus checks", qos: .userInteractive)
     var onWillActivate: (@MainActor @Sendable () -> Void)?
     var onOutcome: (@MainActor @Sendable (FocusOutcome) -> Void)?
     var onActionOutcome: (@MainActor @Sendable (SwitcherAction, TargetID, Bool, String) -> Void)?
@@ -60,9 +68,25 @@ final class FocusCoordinator: @unchecked Sendable {
     func isPreviewActivation(_ pid: pid_t) -> Bool {
         state.withValue { s in s.previewActivationPIDs.contains(pid) || s.previewID.flatMap { s.registry[$0]?.process.pid } == pid }
     }
+    func isExpectedActivation(_ pid: pid_t) -> Bool { state.withValue { $0.expectedPID == pid } }
     func update(_ registry: [TargetID: FocusTarget]) { state.withValue { $0.registry = registry } }
+    private static func supersede(_ s: inout State, by next: pid_t? = nil) {
+        if let pid = s.dispatchedPID, s.expectedPID == pid, pid != next {
+            s.superseded = (pid, ContinuousClock.now.advanced(by: .milliseconds(900)))
+        }
+        s.dispatchedPID = nil
+    }
+    /// True once for the late activation of a switch that a newer one replaced.
+    func consumeSupersededActivation(_ pid: pid_t) -> Bool {
+        state.withValue { s in
+            guard let old = s.superseded else { return false }
+            s.superseded = nil
+            return old.pid == pid && s.expectedPID != pid && ContinuousClock.now < old.deadline
+        }
+    }
     func cancel() {
         state.withValue {
+            Self.supersede(&$0)
             $0.generation &+= 1; $0.pending = nil; $0.expectedPID = nil; $0.previewID = nil; $0.previewedID = nil
             // A raised preview remains foreground, and its queued activation can arrive
             // after cancellation (including opening a menu). Keep that provenance until
@@ -97,6 +121,8 @@ final class FocusCoordinator: @unchecked Sendable {
     private func repairArmed(_ generation: UInt64) -> Bool { state.withValue { $0.repairDisarmed != generation } }
     func externalActivation(_ pid: pid_t) {
         state.withValue { s in
+            // The activation arrived, so replacing this switch no longer leaves one in flight.
+            if s.dispatchedPID == pid { s.dispatchedPID = nil }
             guard !s.previewActivationPIDs.contains(pid), s.expectedPID != pid else { return }
             guard s.expectedPID != nil || s.previewID != nil || !s.previewActivationPIDs.isEmpty else { return }
             s.generation &+= 1; s.pending = nil; s.expectedPID = nil; s.previewID = nil; s.previewedID = nil
@@ -106,6 +132,8 @@ final class FocusCoordinator: @unchecked Sendable {
     #if DEBUG
     /// Model a dispatched preview activation without raising any real window.
     func markPreviewActivationForTesting(_ pid: pid_t) { _ = state.withValue { $0.previewActivationPIDs.insert(pid) } }
+    /// Model a switch whose activation request has been sent but not delivered.
+    func markDispatchedForTesting(_ pid: pid_t) { state.withValue { $0.expectedPID = pid; $0.dispatchedPID = pid } }
     #endif
     func configureCursorMovement(_ enabled: Bool) { state.withValue { $0.moveCursorToSelectedWindow = enabled } }
     func submit(_ id: TargetID, moveCursor: Bool = true) {
@@ -114,6 +142,7 @@ final class FocusCoordinator: @unchecked Sendable {
             // An already submitted preview activation can be delivered after this
             // final intent. Keep recognizing those events until selection completes.
             s.previewID = nil; s.previewedID = nil
+            Self.supersede(&s, by: s.registry[id]?.process.pid)
             s.generation &+= 1; s.pending = (id, s.generation)
             s.cursorGeneration = moveCursor && s.moveCursorToSelectedWindow ? s.generation : nil
             s.expectedPID = s.registry[id]?.process.pid
@@ -128,6 +157,7 @@ final class FocusCoordinator: @unchecked Sendable {
         // not cancel the first quit/restore request. Only focus is latest-wins.
         let target = state.withValue { s in
             s.previewID = nil; s.previewedID = nil; s.previewActivationPIDs.removeAll()
+            Self.supersede(&s)
             s.generation &+= 1; s.pending = nil; s.expectedPID = nil
             return s.registry[id]
         }
@@ -230,7 +260,7 @@ final class FocusCoordinator: @unchecked Sendable {
         }
         if items.contains(where: { $0.target.flatMap { captured[$0]?.process.pid } == getpid() }) {
             Task { @MainActor in work() }
-        } else { queue.async(execute: work) }
+        } else { probeQueue.async(execute: work) }
     }
     private func actionFinished(_ action: SwitcherAction, _ id: TargetID, _ success: Bool, _ message: String) {
         Task { @MainActor [self] in
@@ -287,7 +317,10 @@ final class FocusCoordinator: @unchecked Sendable {
             }
             guard valid() else { finish(id, generation, false, "Focus request expired before completion."); return }
             // Unsupported attributes are allowed; observation is the success criterion.
-            _ = AXUIElementSetAttributeValue(window.handle.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            // An app that just timed out would only time out again; go straight to activation.
+            if raised != .cannotComplete {
+                _ = AXUIElementSetAttributeValue(window.handle.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
         }
         guard valid() else { finish(id, generation, false, "Focus request expired before completion."); return }
         // AppKit activation is submitted asynchronously. Never block the input thread
@@ -298,10 +331,14 @@ final class FocusCoordinator: @unchecked Sendable {
             }
             guard current(generation, id), let app = NSRunningApplication(processIdentifier: target.process.pid), !app.isTerminated,
                   target.process.launchDate == nil || target.process.launchDate == app.launchDate else { return }
-            let preview = state.withValue { s in
-                guard s.previewID == id else { return false }
-                s.previewActivationPIDs.insert(target.process.pid); return true
+            // Recorded together with the last generation check, so a switch replaced a moment
+            // later knows whether its activation is already on its way.
+            let preview = state.withValue { s -> Bool? in
+                guard s.generation == generation else { return nil }
+                if s.previewID == id { s.previewActivationPIDs.insert(target.process.pid); return true }
+                s.dispatchedPID = target.process.pid; return false
             }
+            guard let preview else { return }
             if !preview { onWillActivate?() }
             if app.isHidden { app.unhide() }
             if app == .current {
@@ -315,18 +352,18 @@ final class FocusCoordinator: @unchecked Sendable {
                 if NSApp.isActive { NSApp.yieldActivation(to: app) }
                 _ = app.activate(options: [])
             }
-            queue.async { [self] in verify(id, generation: generation, target: target, started: started, attempt: 0) }
+            verify(id, generation: generation, target: target, started: started, attempt: 0, repaired: false)
         }
     }
-    private func verify(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int) {
+    private func verify(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int, repaired: Bool) {
         // Verification can also raise/set focus during its bounded repair.
         if target.process.pid == Foundation.ProcessInfo.processInfo.processIdentifier {
-            Task { @MainActor [self] in verifyFocus(id, generation: generation, target: target, started: started, attempt: attempt) }
+            Task { @MainActor [self] in verifyFocus(id, generation: generation, target: target, started: started, attempt: attempt, repaired: repaired) }
         } else {
-            verifyFocus(id, generation: generation, target: target, started: started, attempt: attempt)
+            probeQueue.async { [self] in verifyFocus(id, generation: generation, target: target, started: started, attempt: attempt, repaired: repaired) }
         }
     }
-    private func verifyFocus(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int) {
+    private func verifyFocus(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int, repaired: Bool) {
         assertTargetThread(target)
         guard current(generation, id) else { return }
         guard started.duration(to: .now) < .milliseconds(900) else {
@@ -352,9 +389,14 @@ final class FocusCoordinator: @unchecked Sendable {
         }
         // One bounded post-activation repair, only while the intent remains current.
         // Never repeatedly raise a target after an external key/click/activation.
-        if attempt == 0, pid == target.process.pid, let window = target.window, current(generation, id), repairArmed(generation) {
-            _ = AXUIElementPerformAction(window.handle.element, kAXRaiseAction as CFString)
-            if current(generation, id) {
+        // It waits for the app to be in front: one that arrives late can still bring the wrong window.
+        var repaired = repaired
+        if !repaired, pid == target.process.pid, let window = target.window, current(generation, id), repairArmed(generation) {
+            repaired = true
+            onFocusLane(target) { [self] in
+                guard current(generation, id), repairArmed(generation) else { return }
+                _ = AXUIElementPerformAction(window.handle.element, kAXRaiseAction as CFString)
+                guard current(generation, id) else { return }
                 _ = AXUIElementSetAttributeValue(target.process.focusApp.element, kAXFocusedWindowAttribute as CFString, window.handle.element)
             }
         }
@@ -363,15 +405,22 @@ final class FocusCoordinator: @unchecked Sendable {
         // while the intent is still current and the user has not moved on.
         if attempt == 2, pid != target.process.pid, current(generation, id), repairArmed(generation) {
             Trace.log.notice("Activation not observed; asking the app to come forward")
-            _ = AXUIElementSetAttributeValue(target.process.focusApp.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            if let window = target.window, current(generation, id) {
-                _ = AXUIElementPerformAction(window.handle.element, kAXRaiseAction as CFString)
+            onFocusLane(target) { [self] in
+                guard current(generation, id), repairArmed(generation) else { return }
+                _ = AXUIElementSetAttributeValue(target.process.focusApp.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                if let window = target.window, current(generation, id) {
+                    _ = AXUIElementPerformAction(window.handle.element, kAXRaiseAction as CFString)
+                }
             }
         }
         guard current(generation, id) else { return }
-        queue.asyncAfter(deadline: .now() + .milliseconds(40)) { [self] in
-            verify(id, generation: generation, target: target, started: started, attempt: attempt + 1)
+        probeQueue.asyncAfter(deadline: .now() + .milliseconds(40)) { [self, repaired] in
+            verify(id, generation: generation, target: target, started: started, attempt: attempt + 1, repaired: repaired)
         }
+    }
+    /// Our own windows are already being handled on the main thread, where they must stay.
+    private func onFocusLane(_ target: FocusTarget, _ work: @escaping @Sendable () -> Void) {
+        if target.process.pid == getpid() { assertTargetThread(target); work() } else { queue.async(execute: work) }
     }
     private func centerCursorIfRequested(_ id: TargetID, generation: UInt64, target: FocusTarget) {
         guard state.withValue({ $0.cursorGeneration == generation && $0.moveCursorToSelectedWindow }),
@@ -404,7 +453,7 @@ final class FocusCoordinator: @unchecked Sendable {
             guard current(generation, id) else { return }
             let preview = state.withValue { s -> Bool? in
                 guard s.generation == generation else { return nil }
-                s.expectedPID = nil
+                s.expectedPID = nil; s.dispatchedPID = nil
                 if s.previewID == id { s.previewedID = observed ? id : nil; return true }
                 // A failed selection may have left the last preview in front.
                 if observed { s.previewActivationPIDs.removeAll() }

@@ -114,6 +114,7 @@ AX support, modal windows, Spaces/full-screen, Stage Manager, physical input uti
 
 ```sh
 ./macos/scripts/test.sh
+./macos/scripts/test.sh --quiet
 ./macos/scripts/test.sh --ui
 node macos/BrowserCompanion/tests/companion.test.cjs
 node macos/BrowserCompanion/tests/safari-port.test.cjs

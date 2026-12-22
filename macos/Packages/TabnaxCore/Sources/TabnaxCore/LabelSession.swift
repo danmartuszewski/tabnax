@@ -233,8 +233,8 @@ public struct LabelSession: Sendable {
         }
         return candidate
     }
-    public mutating func pin(_ id: TargetID, code: String, fold: Bool = false) throws {
-        if fold {
+    public mutating func pin(_ id: TargetID, code: String, namespace: LabelNamespace = .pool) throws {
+        if namespace == .fold {
             let owner = owners[id] ?? id.process
             guard !(appHeads[owner] ?? "").isEmpty, code.hasPrefix(appHeads[owner] ?? ""), children[owner] != nil else {
                 throw SettingsError.invalid("Keep this window’s app prefix when pinning its Fold label.")
@@ -250,9 +250,6 @@ public struct LabelSession: Sendable {
                 try flatChildren[owner]!.pin(id,to:String(code.dropFirst(head.count))); pins[id] = code
             } else { try pool.pin(id,to:code); pins[id] = code }
         }
-    }
-    public mutating func pin(_ id: TargetID, code: String, namespace: LabelNamespace) throws {
-        try pin(id,code:code,fold:namespace == .fold)
     }
     public func resetting(_ namespace: LabelNamespace) -> Self {
         var result = self

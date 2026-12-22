@@ -95,10 +95,7 @@ public extension SelectionState {
     var navigationItems: [NavigationItem] { memoized(\.navigationItems) { computeNavigationItems() } }
     private func computeNavigationItems() -> [NavigationItem] {
         // Search keeps each mode's layout, so its results are walked in that layout's order.
-        if query != nil {
-            return displayMatches.filter(\.available).map { .init(.target($0.id)) }
-        }
-        if mode == .fold && foldFamily == nil {
+        if query == nil && mode == .fold && foldFamily == nil {
             let owners = Set(matches.lazy.filter(\.available).map(\.groupOwner))
             return foldFamilies.filter { app in app.isRunning && owners.contains(app.id.process) }.map { .init(.branch($0.foldAddress)) }
         }

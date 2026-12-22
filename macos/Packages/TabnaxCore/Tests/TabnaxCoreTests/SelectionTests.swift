@@ -13,8 +13,9 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
     for count in [6, 8, 10] {
         let targets = try fixture(count)
         var state = SelectionState(); state.update(.init(windows: targets)); state.open()
-        for letter in targets.last!.address { _ = state.handle(.letter(String(letter))) }
-        #expect(!state.active)
+        var effect = SelectionEffect.none
+        for letter in targets.last!.address { effect = state.handle(.letter(String(letter))) }
+        #expect(effect == .selected(targets.last!.id)); #expect(!state.active)
         #expect(targets.prefix(9).allSatisfy { $0.address.count == 1 })
     }
     var state = SelectionState(); let targets = try fixture(); state.update(.init(windows: targets)); state.open()
@@ -57,7 +58,7 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
     #expect(try book.address(for: old) == "j")
     book.retain(live: [])
     #expect(try book.address(for: TargetID(process: UUID(), window: UUID())) == "k")
-    book = try AddressBook(alphabet: AddressBook.leftHand)
+    book = try AddressBook(alphabet: HandPreset.left.alphabet)
     #expect(try book.address(for: old) == "a")
     for bad in ["abc", "jjklui", "ąsdfgh", "ASDFGH"] { #expect(throws: AlphabetError.invalid) { try AddressBook(alphabet: bad) } }
 }
@@ -69,7 +70,7 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
         book.retain(live: [])
         #expect(book.assignments.isEmpty)
         #expect(try ids.map { try book.address(for: $0) } == codes)
-        #expect(book.allocatedCount == codes.count)
+        #expect(book.allocated.count == codes.count)
     }
     // Reclaiming a code never hands it to a different window/process lifetime.
     book.retain(live: [])
@@ -85,7 +86,7 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
     }
     var labels = LabelSession()
     let original = labels.map(.init(windows: windows, apps: [app]))
-    let allocations = labels.pool.allocatedCount
+    let allocations = labels.pool.allocated.count
     for cycle in 0..<100 {
         // App stays running while its windows are temporarily absent from discovery.
         _ = labels.map(.init(apps: [app]))
@@ -96,7 +97,7 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
         }
         let restored = labels.map(.init(windows: moved, apps: [app]))
         // Windowless for a moment, the app needs a letter of its own; it takes one, once.
-        #expect(labels.pool.allocatedCount == allocations + 1)
+        #expect(labels.pool.allocated.count == allocations + 1)
         for window in restored.windows {
             let before = try #require(original.windows.first { $0.id == window.id })
             #expect(!window.address.isEmpty && window.address == before.address)

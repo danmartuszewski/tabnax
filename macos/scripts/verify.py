@@ -112,10 +112,33 @@ class VerificationRun:
         return status == "passed"
 
 
+# Native tests that show real panels, take the keyboard, or launch another app. `--quiet`
+# leaves them out so the rest can run while someone is using this Mac.
+NEEDS_DESKTOP = (
+    "MultiDisplayContractTests",
+    "SearchShortcutContractTests/testEarlyTextIsQueuedToNativeEditorThenEnterSelectsExactResult",
+    "SearchShortcutContractTests/testRepeatedSearchPreservesNativeMarkedTextAndSelection",
+    "SearchShortcutContractTests/testTwoRealCarbonHandlersDispatchOnlyTheirOwnIDsAndReleaseBothForExceptions",
+    "RendererPerformanceTests/testOpeningDrawsPendingContentBeforeReturningIncludingAfterDismissal",
+    "DesktopSpotlightTests/testSwitcherOnlyDimsEveryDisplayWithoutAWindowTargetOrCutout",
+    "DesktopSpotlightTests/testWindowRevealAnimationCancelsOnRapidChangesAndDismissal",
+    "DesktopSpotlightTests/testPanelReuseCoordinatesAndDisplayRemovalWithoutTakingInput",
+    "DesktopSpotlightTests/testPresenterFollowsKeyboardSelectionAndDismissalAcrossLayouts",
+    "DesktopSpotlightTests/testSelectionMovesBetweenThreeDisplaysWithoutDismissingSpotlight",
+    "DesktopSpotlightTests/testPreviewsAndDemoNeverCreateDesktopOverlays",
+    "DesktopSpotlightTests/testSpotlightWaitsForRaiseBeforeHighlightingOldScreenContents",
+    "StartupContractTests/testRepeatedAppStartupAndCheckpointCopiesWithValidAndDamagedPreferences",
+    "ExactWindowIntegrationTests/testDuplicateTitleFixtureAgainstIndependentKeyWindowReport",
+    "AppShortcutContractTests/testLauncherCancellationAndRealFixtureLaunchThenActivation",
+    "ExclusionContractTests/testRealCarbonReservationIsReleasedAndRestoredForExceptionForeground",
+)
+
+
 def main(arguments=None):
     arguments = sys.argv[1:] if arguments is None else arguments
-    if any(argument not in {"--ui", "--sanitizers"} for argument in arguments):
-        print("Usage: test.sh [--ui] [--sanitizers]", file=sys.stderr); return 2
+    quiet = "--quiet" in arguments
+    if any(argument not in {"--ui", "--quiet", "--sanitizers"} for argument in arguments) or (quiet and "--ui" in arguments):
+        print("Usage: test.sh [--ui | --quiet] [--sanitizers]", file=sys.stderr); return 2
     run = VerificationRun()
     try:
         run.stage("core", ["/usr/bin/arch", "-arm64", "swift", "test", "--package-path", "Packages/TabnaxCore", "--scratch-path",
@@ -124,11 +147,13 @@ def main(arguments=None):
         products = derived / "Build/Products/Debug"
         base = ["xcodebuild", "-project", "Tabnax.xcodeproj", "-configuration", "Debug",
                 "-destination", "platform=macOS,arch=arm64", "-derivedDataPath", str(derived)]
-        run.stage("fixture-build", base + ["-scheme", "TabnaxFixture", "build"])
+        if not quiet:
+            run.stage("fixture-build", base + ["-scheme", "TabnaxFixture", "build"])
+        skipped = [f"-skip-testing:TabnaxTests/{test}" for test in NEEDS_DESKTOP] if quiet else []
         sanitizer = ["-enableAddressSanitizer", "YES"] if "--sanitizers" in arguments else []
         result = run.output / "native.xcresult"
         run.stage("native", base + ["-scheme", "Tabnax", "TABNAX_APP_BUNDLE_IDENTIFIER=pl.tabnax.Tabnax.NativeTesting",
-                                   "-resultBundlePath", str(result), "-only-testing:TabnaxTests"] + sanitizer + ["test"],
+                                   "-resultBundlePath", str(result), "-only-testing:TabnaxTests"] + skipped + sanitizer + ["test"],
                   result=result, products=products)
         if "--ui" in arguments:
             ui_derived = ROOT / "build/UIDerivedData"

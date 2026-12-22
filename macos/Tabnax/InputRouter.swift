@@ -63,7 +63,13 @@ final class InputRouter: @unchecked Sendable {
     private var lastTapActivation: CFAbsoluteTime = 0
     private var pendingActivationTrace: ActivationTrace?
     private var tap: CFMachPort?
-    private var thread: Thread?
+    /// Windows switched to but not confirmed yet, oldest first. History is only written once
+    /// focus is observed, so a second quick swap would otherwise return to the same window.
+    /// Kept briefly and never written to the catalogue: a switch that fails leaves no trace.
+    private var unconfirmed: [TargetID] = []
+    private var unconfirmedAt: CFTimeInterval = 0
+    /// Matches the point where FocusCoordinator stops waiting for confirmation.
+    private static let unconfirmedLifetime = 0.9
     private let onState: @MainActor @Sendable (SelectionState) -> Void
     private let onSelect: @Sendable (TargetID) -> Void
     private let onCancel: @Sendable () -> Void
@@ -126,7 +132,7 @@ final class InputRouter: @unchecked Sendable {
             publish()
         }
         worker.name = "Tabnax input"; worker.qualityOfService = .userInteractive
-        thread = worker; worker.start()
+        worker.start()
     }
     private func perform(_ body: @escaping @Sendable () -> Void) {
         guard let loop = bridge.withValue({ $0.loop }) else { return }
@@ -157,7 +163,6 @@ final class InputRouter: @unchecked Sendable {
         bridge.withValue { $0.settings = value }
         perform { [self] in cancel() }
     }
-    func suspendActivation(_ value:Bool) { bridge.withValue { $0.suspended = value }; perform { [self] in cancel() } }
     func recordShortcut(using handler: (@Sendable (Shortcut) -> Void)?) {
         bridge.withValue { $0.shortcutRecorder = handler; $0.suspended = handler != nil }
         perform { [self] in cancel() }
@@ -187,7 +192,11 @@ final class InputRouter: @unchecked Sendable {
         cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil; previewedDuringSession = false
         state.cancel()
         state.configure(ordering: bridge.withValue { $0.settings.traversalOrder })
-        state.update(bridge.withValue { $0.snapshot })
+        var snapshot = bridge.withValue { $0.snapshot }
+        if CACurrentMediaTime() - unconfirmedAt >= Self.unconfirmedLifetime { unconfirmed.removeAll() }
+        for id in unconfirmed { snapshot.history.observe(id) }
+        snapshot.history.retain(live: Set(snapshot.windows.map(\.id)))
+        state.update(snapshot)
         state.configureSearch(memory: bridge.withValue { $0.searchMemory })
         let onPrevious = state.open(), preparedAt = CACurrentMediaTime()
         pendingActivationTrace = trace
@@ -223,7 +232,7 @@ final class InputRouter: @unchecked Sendable {
     private func activateSearch(source: String, eventTimestamp: CGEventTimestamp? = nil) {
         onCancel()
         if !state.active { openSession(recognizeActivation(source: source, eventTimestamp: eventTimestamp)) }
-        heldActivation = false; cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil
+        disarmRelease()
         if state.query == nil {
             _ = state.handle(.beginSearch)
             bridge.withValue { $0.searchHandoffSession = state.session; $0.searchEvents.removeAll() }
@@ -254,8 +263,12 @@ final class InputRouter: @unchecked Sendable {
         bridge.withValue { $0.menuDisarmSession = session }
         perform { [self] in if state.session == session { disarmForMenu() } }
     }
-    private func disarmForMenu() {
+    /// Letting go of the activation modifiers no longer selects or closes anything.
+    private func disarmRelease() {
         heldActivation = false; cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil
+    }
+    private func disarmForMenu() {
+        disarmRelease()
         actionPreviewSuspended = true; onCancel()
     }
     func menuAction(_ value: SwitcherAction, target: TargetID, session: UInt64) {
@@ -268,11 +281,16 @@ final class InputRouter: @unchecked Sendable {
             onAction(value, target)
         }
     }
-    func hideForActivation() { perform { [self] in state.cancel(); publish() } }
+    /// Our own switch arriving is not confirmation yet; any other app coming forward overrules it.
+    func hideForActivation(ownSwitch: Bool = false) {
+        perform { [self] in if !ownSwitch { unconfirmed.removeAll() }; state.cancel(); publish() }
+    }
+    /// A switch that did not land must not decide where the next quick swap goes.
+    func forgetUnconfirmedSwitches() { perform { [self] in unconfirmed.removeAll() } }
     func dismiss() { perform { [self] in cancel() } }
     func stop() { bridge.withValue { $0.stopRequested = true }; perform { [self] in cancel(); CFRunLoopStop(CFRunLoopGetCurrent()) } }
     /// `restoring` is for the user closing the switcher; internal teardown must not move focus.
-    private func cancel(restoring: Bool = false) { bridge.withValue { $0.menuSession = nil; $0.searchHandoffSession = nil; $0.searchFocusSession = nil; $0.searchEvents.removeAll() }; heldActivation = false; cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil; state.cancel(); onCancel(); if restoring { restorePreviewedWindow() }; publish() }
+    private func cancel(restoring: Bool = false) { bridge.withValue { $0.menuSession = nil; $0.searchHandoffSession = nil; $0.searchFocusSession = nil; $0.searchEvents.removeAll() }; disarmRelease(); state.cancel(); onCancel(); if restoring { restorePreviewedWindow() }; publish() }
     /// Previewing raises real windows. Closing without choosing puts the one that was in front back.
     private func restorePreviewedWindow() {
         if previewedDuringSession, let original = state.openingHistory.current { onRestorePreview(original) }
@@ -328,6 +346,11 @@ final class InputRouter: @unchecked Sendable {
                     b.searchMemory = memory; return true
                 }
                 if accepted { Task { @MainActor [weak self] in self?.onSearchMemory?(memory) } }
+            }
+            if let window = state.windowExpected(after: id) {
+                if CACurrentMediaTime() - unconfirmedAt >= Self.unconfirmedLifetime { unconfirmed.removeAll() }
+                unconfirmed.append(window); unconfirmedAt = CACurrentMediaTime()
+                if unconfirmed.count > FocusHistory.depth { unconfirmed.removeFirst() }
             }
             onSelect(id)
         } else if effect == .cancelled {

@@ -53,7 +53,6 @@ struct SearchField: Equatable, Sendable {
         isSymbol = characters.map { !$0.isLetter && !$0.isNumber }
         initials = characters.indices.filter { boundaries.contains($0) }.map { characters[$0] }
     }
-    func score(_ term: String) -> Int? { score(SearchTerm(term)) }
     func score(_ term: SearchTerm) -> Int? {
         let needle = term.needle
         guard !needle.isEmpty else { return text.contains(term.text) ? 5_000 : nil }
@@ -137,12 +136,6 @@ public struct SearchMemory: Codable, Equatable, Sendable {
     private func targetKey(_ target: Target) -> String {
         digest([target.bundleID.isEmpty ? target.app : target.bundleID,
                 target.id.window == nil ? "app" : "item", target.title, target.group])
-    }
-    public func bonus(query: String, target: Target) -> Int {
-        guard !entries.isEmpty, let key = queryKey(query) else { return 0 }
-        let identity = targetKey(target)
-        guard let index = entries.lastIndex(where: { $0.query == key && $0.target == identity }) else { return 0 }
-        return 300 + index // A nudge within a match tier; exact matches remain strongest.
     }
     func bonuses(query: String, targets: [Target]) -> [TargetID: Int] {
         guard !entries.isEmpty, let key = queryKey(query) else { return [:] }

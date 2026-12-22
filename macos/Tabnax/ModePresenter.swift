@@ -253,6 +253,9 @@ struct SwitcherDisplay: Equatable {
 @MainActor final class SwitcherPresenter: ModePresenter {
     private let primary = SwitcherSurfacePresenter()
     private var mirrors: [UInt32: SwitcherSurfacePresenter] = [:]
+    /// Closed switchers for the other displays. Building one costs far more than showing it again.
+    private var retired: [UInt32: SwitcherSurfacePresenter] = [:]
+    private var reportedColumns: Int?
     private var ordered: [SwitcherSurfacePresenter] = []
     private weak var owner: SwitcherSurfacePresenter?
     private weak var menuOwner: SwitcherSurfacePresenter?
@@ -306,9 +309,6 @@ struct SwitcherDisplay: Equatable {
             guard let self, state.active, state.session == session, menuOwner == nil else { return }
             forwardKey(key, session: session)
         }
-        surface.onColumns = { [weak self, weak surface] columns in
-            guard let self, surface === owner else { return }; onColumns?(columns)
-        }
         surface.onAction = { [weak self] action, session in self?.onAction?(action, session) }
         surface.onInteraction = { [weak self, weak surface] in
             guard let self, let surface else { return }; claimInput(surface)
@@ -336,6 +336,11 @@ struct SwitcherDisplay: Equatable {
             }) }
         }
         surface.onRefresh = { [weak self] in self?.onRefresh?() }
+    }
+    /// Up and Down follow the rows of the display that has the keyboard, and displays differ.
+    private func reportColumns() {
+        guard state.mode == .reel, let columns = owner?.columns, columns != reportedColumns else { return }
+        reportedColumns = columns; onColumns?(columns)
     }
     private func configure(_ surface: SwitcherSurfacePresenter) {
         surface.settings = settings; surface.embedded = embedded; surface.previewOnly = previewOnly
@@ -371,6 +376,7 @@ struct SwitcherDisplay: Equatable {
             old.ownsInput = false
         }
         owner = surface; surface.ownsInput = true
+        reportColumns()
         if let transferredText { surface.search.stringValue = transferredText }
         if !previewOnly && !embedded {
             surface.panel.makeKeyAndOrderFront(nil)
@@ -396,6 +402,8 @@ struct SwitcherDisplay: Equatable {
         let opening = !self.state.active || self.state.session != state.session || self.state.mode != state.mode
         if opening {
             dismiss(); inventory = screens; wasSimultaneous = simultaneous
+            let connected = simultaneous ? Set(screens.map(\.id)) : []
+            retired = retired.filter { connected.contains($0.key) }
             ordered = [primary]; owner = primary
             primary.panel.identifier = .init("switcher")
             primary.displayBounds = nil
@@ -415,7 +423,9 @@ struct SwitcherDisplay: Equatable {
                 let first = initial ?? screens.first!
                 primary.displayBounds = first.visibleFrame
                 for screen in screens where screen.id != first.id {
-                    let copy = SwitcherSurfacePresenter(); wire(copy)
+                    let reused = retired.removeValue(forKey: screen.id)
+                    let copy = reused ?? SwitcherSurfacePresenter()
+                    if reused == nil { wire(copy) }
                     copy.displayBounds = screen.visibleFrame
                     copy.panel.identifier = .init("switcher-display-\(screen.id)")
                     copy.panel.title = "Tabnax window switcher · display \(screen.id)"
@@ -437,16 +447,22 @@ struct SwitcherDisplay: Equatable {
             copy.sharedBeaconBank = simultaneous
             copy.showsPlaques = copy === primary
         }
-        // Mirrors contain full banks; place them before planning unique spatial plaques.
-        for copy in ordered.dropFirst() { copy.present(state, icons: icons, status: status) }
-        primary.additionalReservedFrames = ordered.dropFirst().map { $0.panel.frame }
+        // The display in use comes first, except in Beacons: its labels are planned around the
+        // other displays' lists, so those must be placed already.
+        let mirrorsFirst = state.mode == .beacons
+        func presentMirrors() { for copy in ordered.dropFirst() { copy.present(state, icons: icons, status: status) } }
+        if mirrorsFirst { presentMirrors() }
+        primary.additionalReservedFrames = mirrorsFirst ? ordered.dropFirst().map { $0.panel.frame } : []
         primary.present(state, icons: icons, status: status)
+        if !mirrorsFirst { presentMirrors() }
+        reportColumns()
         if !embedded { onSurfaces?(ordered.flatMap(\.surfaceFrames)) }
     }
     func dismiss() {
         state.cancel(); pendingQuery = nil
         for copy in ordered { copy.dismiss() }
         if ordered.isEmpty { primary.dismiss() }
+        for (id, copy) in mirrors { copy.peerMenuTracking = false; retired[id] = copy }
         mirrors.removeAll(); ordered.removeAll(); inventory.removeAll(); owner = primary; menuOwner = nil
         primary.peerMenuTracking = false
         onSurfaces?([])
@@ -472,9 +488,6 @@ struct SwitcherDisplay: Equatable {
         (owner ?? primary).control(control, textView: textView, doCommandBy: selector)
     }
     func savePreview(to path: String) throws { try primary.savePreview(to: path) }
-    func saveDisplayPreviews(to directory: String) throws {
-        for (index, copy) in ordered.enumerated() { try copy.savePreview(to: "\(directory)/display-\(index).png") }
-    }
 }
 
 /// Constructs only the selected layout. All input and identity live outside the views.
@@ -542,6 +555,8 @@ struct SwitcherDisplay: Equatable {
     var showsPlaques = true
     var additionalReservedFrames: [CGRect] = []
     private var plaqueRows: [TargetID: TargetRow] = [:]
+    /// Closed Beacons labels, kept with their row. Creating the window is most of the cost.
+    private var plaquePool: [(panel: SwitcherPanel, row: TargetRow)] = []
     var ownsInput = true
     var peerMenuTracking = false
     var onInteraction: (() -> Void)?
@@ -604,8 +619,8 @@ struct SwitcherDisplay: Equatable {
         didSet { if oldValue != desktopSpotlightReady { needsFullPresent = true } }
     }
     var previewSize: CGSize?
-    private var reportedColumns: Int?
-    var onColumns: ((Int) -> Void)?
+    /// Icons per row in Reel, as last laid out.
+    private(set) var columns: Int?
     var onChoose: ((TargetID, UInt64) -> Void)?
     var onKey: ((SelectionKey, UInt64) -> Void)?
     var onAction: ((SwitcherAction, UInt64) -> Void)?
@@ -846,6 +861,16 @@ struct SwitcherDisplay: Equatable {
         panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
         panel.animationBehavior = .none
         return panel
+    }
+    private func retirePlaque(_ id: TargetID) {
+        guard let panel = plaques.removeValue(forKey: id) else { return }
+        panel.close(); panel.onKey = nil
+        guard let row = plaqueRows.removeValue(forKey: id), plaquePool.count < 24 else { return }
+        plaquePool.append((panel, row))
+    }
+    private func pooledPlaque(for id: TargetID) -> SwitcherPanel? {
+        guard let reused = plaquePool.popLast() else { return nil }
+        plaqueRows[id] = reused.row; return reused.panel
     }
     @discardableResult private func localKey(_ event: NSEvent) -> Bool {
         let shortcutAction = WindowActionShortcut.action(code: event.keyCode,
@@ -1225,7 +1250,8 @@ struct SwitcherDisplay: Equatable {
                     guard let plaqueFrame = plan.plaques[target.id] else { continue }
                     wantedPlaques.insert(target.id)
                     let isNewPlaque = plaques[target.id] == nil
-                    let plaque = plaques[target.id] ?? Self.makePanel(String(localized: "Tabnax · \(target.app)"), id: "beacon-\(target.address)")
+                    let plaque = plaques[target.id] ?? pooledPlaque(for: target.id) ?? Self.makePanel("", id: "")
+                    if isNewPlaque { plaque.title = String(localized: "Tabnax · \(target.app)"); plaque.identifier = .init("beacon-\(target.address)") }
                     plaques[target.id] = plaque; plaque.onKey = { [weak self] in _ = self?.localKey($0) }
                     // The row is the plaque's whole surface, so it carries the plaque's radius and
                     // outline; the clear wrapper only hosts it inside the transparent window.
@@ -1261,7 +1287,7 @@ struct SwitcherDisplay: Equatable {
                 }
             }
         }
-        for (id, plaque) in plaques where !wantedPlaques.contains(id) { plaque.close(); plaques[id] = nil }
+        for id in plaques.keys where !wantedPlaques.contains(id) { retirePlaque(id) }
         if frameDisplayTargets.isEmpty || (searchMode && frameMatches.isEmpty) {
             if searchMode {
                 label(String(localized: "No matching \(targetName)."), x: 0, y: 0, width: bodyWidth); bodyHeight = 48
@@ -1485,7 +1511,7 @@ struct SwitcherDisplay: Equatable {
     private func reel(_ targets: [Target], width: CGFloat, state: SelectionState, icons: [UUID: NSImage]) -> CGFloat {
         let tile = reelTile, gap = SwitcherGeometry.reelGap
         let columns = max(1, min(SwitcherGeometry.reelMaxColumns, Int((width+gap)/(tile.width+gap))))
-        if columns != reportedColumns { reportedColumns = columns; onColumns?(columns) }
+        self.columns = columns
         // A single short row sits in the middle; wrapped rows share their left edge.
         let used = CGFloat(min(columns, targets.count))*(tile.width+gap)-gap
         let inset = max(0, min(width-used, (scroll.frame.width-used)/2))
@@ -1508,7 +1534,7 @@ struct SwitcherDisplay: Equatable {
         // they had before filtering.
         let shown = state.query != nil ? frameMatches : frameDisplayTargets
         let groups = Dictionary(grouping: shown, by: canopyGroupKey)
-        let order = canopyOrder(state.query != nil ? frameMatches : frameDisplayTargets).filter { groups[canopyGroupKey($0)] != nil }
+        let order = canopyOrder(shown)
         let matchedGroups = Set(frameMatches.map(canopyGroupKey))
         let columns = max(1, min(canopyOrder(frameDisplayTargets).count, Int(width/260))), w = (width-CGFloat(columns-1)*12)/CGFloat(columns)
         let iconSize: CGFloat = (embedded ? 32 : 36) + (settings.appearance.scale.factor-1)*12
@@ -1739,7 +1765,7 @@ struct SwitcherDisplay: Equatable {
         lastState.cancel()
         virtualRows.removeAll(); virtualElements.removeAll(); virtualizing = false
         onSurfaces?([]); wheel.reset(); shownMode = nil
-        panel.close(); plaques.values.forEach { $0.close() }; plaques.removeAll(); plaqueRows.removeAll(); previouslySearching = false; sessionHeight = 0
+        panel.close(); for id in plaques.keys { retirePlaque(id) }; previouslySearching = false; sessionHeight = 0
     }
     @discardableResult func showActionOutcome(_ message: String, action: SwitcherAction, target: TargetID) -> Bool {
         guard lastState.active, let pending = pendingMenuAction, pending.session == lastState.session,

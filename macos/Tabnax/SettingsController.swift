@@ -85,6 +85,8 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     var onRecordingChange: ((Bool) -> Void)?
     private var recorder: Any?
     private var hasPinDraft = false
+    private struct PreviewInput: Equatable { var snapshot: CatalogueSnapshot; var mode: DisplayMode; var ordering: TraversalOrder }
+    private var previewInput: PreviewInput?
     private struct PendingColor {
         var hex: String
         var token: String
@@ -124,14 +126,6 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     var dirty: Bool { draft != preferences.document.selection || resetAssignments || hasPinDraft }
     var labelNamespace: LabelNamespace { [.fold, .canopy].contains(preferences.document.mode) ? .fold : .pool }
     var labelSetTitle: String { labelNamespace == .fold ? String(localized:"Fold & Canopy") : String(localized:"windows, tabs & apps") }
-    /// The app letter a pin for the current target must start with, when its app has one
-    /// assigned in App letters (Fold and flat pins both anchor to it).
-    var pinPrefix: String? {
-        guard let id = pinTarget else { return nil }
-        let owner = (raw.windows + raw.tabs + raw.apps).first(where:{$0.id == id})?.groupOwner ?? id.process
-        guard let app = raw.apps.first(where:{$0.id.process == owner}) else { return nil }
-        return draft.appShortcuts.assignment(for:app)?.letter
-    }
     private func stagedSession() throws -> LabelSession {
         var base = hasPinDraft ? candidate : liveSession
         if let resetNamespace, !hasPinDraft { base = base.resetting(resetNamespace) }
@@ -319,7 +313,9 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
             // closed while the user was editing. The preview must follow that source.
             stage()
         } else {
-            draft = preferences.document.selection; labelError = ""; refreshPreview(); updateChangedLabelsCount()
+            if draft != preferences.document.selection { draft = preferences.document.selection }
+            if !labelError.isEmpty { labelError = "" }
+            refreshPreview(); updateChangedLabelsCount()
         }
     }
     func refreshPreview(usingCandidate: Bool = false) {
@@ -340,17 +336,25 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
                 return doc.browsers.range == .all || browser == .arc
             }
         }
-        var newPreviewState = previewState
-        newPreviewState.cancel()
-        newPreviewState.configure(mode:doc.mode); newPreviewState.configure(ordering:doc.traversalOrder); newPreviewState.update(mapped); newPreviewState.open()
+        // Windows opening elsewhere republish the catalogue; the same list must not throw away
+        // what the user has highlighted or typed in the preview.
+        mapped.revision = 0
+        let input = PreviewInput(snapshot:mapped,mode:doc.mode,ordering:doc.traversalOrder)
+        let unchanged = input == previewInput
+        previewInput = input
         let newMessage = sourceIsSample ? String(localized:"Sample windows, tabs and apps") : String(localized:"Your current windows, tabs and apps")
         // Compute all three outputs above before touching any @Published storage, then
         // assign consecutively (and skip icons entirely when unchanged) so this reruns
         // as few SwiftUI update passes as possible instead of one per field.
         if !iconsEqual(icons,newIcons) { icons = newIcons }
+        guard !unchanged else { return }
+        var newPreviewState = previewState
+        newPreviewState.cancel()
+        newPreviewState.configure(mode:doc.mode); newPreviewState.configure(ordering:doc.traversalOrder); newPreviewState.update(mapped); newPreviewState.open()
         previewState = newPreviewState
         previewMessage = newMessage
     }
+    func previewColumns(_ columns: Int) { if previewState.gridColumns != columns { previewState.gridColumns = columns } }
     func previewKey(_ key: SelectionKey) {
         let effect = previewState.handle(key)
         if case .selected(let id) = effect {
@@ -1185,6 +1189,8 @@ private struct NativePreview: NSViewRepresentable {
     func makeNSView(context:Context) -> NSView {
         let p = context.coordinator.presenter; p.previewOnly = true; p.embedded = true; p.previewSize = CGSize(width:width,height:height)
         p.onChoose = { id,_ in model.previewChoose(id) }; p.onKey = { key,_ in model.previewKey(key) }
+        // Reported while SwiftUI is updating this view, when the model must not change.
+        p.onColumns = { columns in Task { @MainActor in model.previewColumns(columns) } }
         return p.embeddedView
     }
     func updateNSView(_ view:NSView,context:Context) {

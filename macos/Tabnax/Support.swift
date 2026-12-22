@@ -88,6 +88,22 @@ final class Locked<Value>: @unchecked Sendable {
         cache[path] = icon
         return icon
     }
+    /// Fixed copies bound memory whatever artwork an app ships: 64 px for rows, 176 px for
+    /// Reel's largest icon on a Retina display. AppKit draws from whichever fits.
+    static func raster(_ source: NSImage) -> NSImage {
+        let image = NSImage(size: NSSize(width: 32, height: 32))
+        for pixels in [64, 176] {
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                  let context = NSGraphicsContext(bitmapImageRep: bitmap) else { continue }
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            source.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+            NSGraphicsContext.restoreGraphicsState()
+            bitmap.size = image.size; image.addRepresentation(bitmap)
+        }
+        return image
+    }
 }
 enum Trace {
     static let log = Logger(subsystem: "pl.tabnax.Tabnax", category: "health")

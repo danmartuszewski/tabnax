@@ -119,7 +119,7 @@ private func interleaved() -> (CatalogueSnapshot, [Target]) {
     var (snapshot, _) = interleaved()
     let idle = Target(id:TargetID(process:UUID()),app:"Idle",title:"Idle",address:"i")
     snapshot.apps.append(idle)
-    for mode in [DisplayMode.shore, .beacons] {
+    for mode in [DisplayMode.shore, .beacons, .reel] {
         var state = SelectionState(); state.configure(mode:mode); state.update(snapshot); state.open()
         #expect(state.displayTargets.filter { $0.id.window == nil }.map(\.id) == [idle.id])
         _ = state.handle(.beginSearch); _ = state.handle(.query("one"))
@@ -174,4 +174,30 @@ private func interleaved() -> (CatalogueSnapshot, [Target]) {
     // Once its last window closes, the app itself becomes a destination and gets a letter.
     let closed = session.map(.init(windows:Array(windows.dropFirst().filter { $0.id.process != apps[0].id.process }),apps:apps))
     #expect(!closed.apps[0].address.isEmpty)
+}
+
+@Test func losingTheHighlightedWindowNeverSwitchesToItsNeighbour() {
+    let (snapshot, byUse) = interleaved()
+    for mode in [DisplayMode.shore, .beacons, .canopy, .reel] {
+        var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
+        #expect(state.highlightedAction == .target(byUse[1].id), "\(mode)")
+        var closed = snapshot; closed.windows.removeAll { $0.id == byUse[1].id }
+        state.update(closed)
+        #expect(state.commitHighlight() == .none, "\(mode)"); #expect(state.active)
+        // Moving again is a fresh choice, so letting go works from there.
+        _ = state.handle(.next)
+        guard case .target(let chosen)? = state.highlightedAction else { Issue.record("No highlight in \(mode)"); continue }
+        #expect(state.commitHighlight() == .selected(chosen), "\(mode)")
+    }
+}
+
+@Test func aSwitchIsOnlyExpectedToReachAWindowThatCanBeNamed() {
+    let (snapshot, byUse) = interleaved()
+    var state = SelectionState(); state.update(snapshot); state.open()
+    #expect(state.windowExpected(after: byUse[3].id) == byUse[3].id)
+    // Choosing another app brings its most recently used window forward.
+    #expect(state.windowExpected(after: snapshot.apps[1].id) == byUse[1].id)
+    // Choosing the app already in front keeps whichever window it has.
+    #expect(state.windowExpected(after: snapshot.apps[0].id) == nil)
+    #expect(state.windowExpected(after: TargetID(process: UUID(), window: UUID())) == nil)
 }

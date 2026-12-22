@@ -524,21 +524,92 @@ final class NativeContractTests: XCTestCase {
         }
     }
     func testDisplayedLettersWinOverWindowActionsWhileCommandTabIsHeld() {
-        for labelled in [true, false] {
-            var settings = SettingsDocument(); settings.activation.useCommandTab()
-            let activation = CGEventFlags(rawValue: settings.activation.modifiers)
-            let current = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "One", address: "j")
-            let other = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "Two", address: labelled ? "m" : "k")
+        var settings = SettingsDocument(); settings.activation.useCommandTab()
+        let activation = CGEventFlags(rawValue: settings.activation.modifiers)
+        func press(_ code: UInt16, other letter: String, mode: DisplayMode) -> (selected: Bool, actions: Int) {
+            let current = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "One", address: "j", foldAddress: "j")
+            let other = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "Two", address: letter, foldAddress: letter)
             let selected = Locked<[TargetID]>([]), actions = Locked<[SwitcherAction]>([])
             let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {},
                 onAction: { action, _ in actions.withValue { $0.append(action) } }, onHealth: { _ in })
-            _ = router.replayForTesting(snapshot: CatalogueSnapshot(windows: [current, other]), settings: settings, events: [
+            _ = router.replayForTesting(snapshot: CatalogueSnapshot(windows: [current, other]), mode: mode, settings: settings, events: [
                 event(settings.activation.keyCode, flags: activation), event(settings.activation.keyCode, false, flags: activation),
-                event(46, flags: activation), event(46, false, flags: activation)
+                event(code, flags: activation), event(code, false, flags: activation)
             ])
-            XCTAssertEqual(selected.withValue { $0 }, labelled ? [other.id] : [])
-            XCTAssertEqual(actions.withValue { $0 }.count, labelled ? 0 : 1)
+            return (selected.withValue { $0 } == [other.id], actions.withValue { $0 }.count)
         }
+        for mode in DisplayMode.allCases {
+            for (code, letter) in [(UInt16(13), "w"), (46, "m"), (15, "r"), (4, "h")] {
+                let result = press(code, other: letter, mode: mode)
+                XCTAssertTrue(result.selected, "\(mode): \(letter) is a displayed letter")
+                XCTAssertEqual(result.actions, 0, "\(mode): \(letter)")
+            }
+        }
+        // Without a window using that letter, Command–M still minimizes.
+        let unlabelled = press(46, other: "k", mode: .shore)
+        XCTAssertFalse(unlabelled.selected); XCTAssertEqual(unlabelled.actions, 1)
+    }
+    func testEscapeWhileCommandIsHeldLeavesNothingForTheReleaseToSelect() {
+        var settings = SettingsDocument(); settings.activation.useCommandTab()
+        for behavior in [ActivationBehavior.hold, .latch] { for mode in DisplayMode.allCases {
+            settings.activation.behavior = behavior
+            let windows = ["j", "k"].map { Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: $0, address: $0, foldAddress: $0) }
+            let router = InputRouter(onState: { _ in }, onSelect: { _ in XCTFail("Escape was pressed: \(mode)") }, onCancel: {}, onHealth: { _ in })
+            _ = router.replayForTesting(snapshot: .init(windows: windows), mode: mode, settings: settings, events: [
+                event(48, flags: .maskCommand), event(48, false, flags: .maskCommand),
+                event(53, flags: .maskCommand), event(53, false, flags: .maskCommand), modifiers([])
+            ])
+            XCTAssertFalse(router.stateForTesting.active, "\(mode)")
+        } }
+    }
+    @MainActor func testReleaseAfterTheHighlightedWindowClosesSelectsNothing() async {
+        var settings = SettingsDocument(); settings.activation.useCommandTab(); settings.activation.behavior = .hold
+        let windows = ["j", "k", "l"].map { Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: $0, address: $0) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        let router = InputRouter(onState: { _ in }, onSelect: { _ in XCTFail("Must not switch to a neighbour") }, onCancel: {}, onHealth: { _ in })
+        _ = router.replayForTesting(snapshot: .init(windows: windows, history: history), settings: settings,
+                                    events: [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand)])
+        XCTAssertEqual(router.stateForTesting.highlightedTarget?.id, windows[1].id)
+        router.markRunningForTesting(); defer { router.clearRunningForTesting() }
+        history.retain(live: [windows[0].id, windows[2].id])
+        router.update(.init(windows: [windows[0], windows[2]], history: history))
+        await drainInput()
+        XCTAssertTrue(router.stateForTesting.active)
+        _ = router.routeForTesting(modifiers([]).1)
+        XCTAssertFalse(router.stateForTesting.active)
+    }
+    @MainActor func testQuickSwapsReturnToTheFirstWindowBeforeFocusIsConfirmed() async {
+        var settings = SettingsDocument(); settings.activation.useCommandTab()
+        let windows = ["j", "k", "l"].map { Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: $0, address: $0) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        let snapshot = CatalogueSnapshot(windows: windows, history: history), swap = [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand), modifiers([])]
+        for failed in [false, true] {
+            let selected = Locked<[TargetID]>([])
+            let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {}, onHealth: { _ in })
+            _ = router.replayForTesting(snapshot: snapshot, settings: settings, events: swap)
+            if failed {
+                router.markRunningForTesting(); router.forgetUnconfirmedSwitches()
+                await drainInput(); router.clearRunningForTesting()
+            }
+            // The catalogue has not observed the first switch yet, so its history is unchanged.
+            _ = router.replayForTesting(snapshot: snapshot, settings: settings, events: swap)
+            XCTAssertEqual(selected.withValue { $0 }, [windows[1].id, failed ? windows[1].id : windows[0].id])
+        }
+    }
+    @MainActor private func drainInput() async {
+        let drained = expectation(description: "Input loop drained")
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { drained.fulfill() }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+        await fulfillment(of: [drained], timeout: 3)
+    }
+    func testLateActivationOfAReplacedSwitchIsRecognisedOnce() {
+        let focus = FocusCoordinator()
+        focus.markDispatchedForTesting(100); XCTAssertTrue(focus.isExpectedActivation(100))
+        focus.cancel(); XCTAssertFalse(focus.isExpectedActivation(100))
+        XCTAssertTrue(focus.consumeSupersededActivation(100)); XCTAssertFalse(focus.consumeSupersededActivation(100))
+        // Another app coming forward first is the user's own choice, and settles it.
+        focus.markDispatchedForTesting(100); focus.cancel()
+        XCTAssertFalse(focus.consumeSupersededActivation(200)); XCTAssertFalse(focus.consumeSupersededActivation(100))
     }
     func testCommandQWorksInSearchButPlainQRemainsTextAndClosedSwitcherPassesThrough() {
         let id = TargetID(process: UUID(), window: UUID()), actions = Locked<[TargetID]>([])
@@ -1446,7 +1517,7 @@ final class SettingsContractTests: XCTestCase {
 }
 
 extension SettingsContractTests {
-    @MainActor func testMouseOffRetainsAccessibleTargetActionAcrossSixModes() {
+    @MainActor func testMouseOffRetainsAccessibleTargetActionInEveryMode() {
         let id = TargetID(process:UUID(),window:UUID())
         let app = Target(id:TargetID(process:id.process),app:"A",title:"A",address:"j")
         let snapshot = CatalogueSnapshot(windows:[Target(id:id,app:"A",title:"Exact target",address:"j",foldAddress:"jj")],apps:[app])
@@ -1471,8 +1542,7 @@ extension SettingsContractTests {
     @MainActor func testInstalledBrowserScriptsCompileWithoutReadingTabs() throws {
         for browser in [BrowserID.arc,.chrome,.edge,.brave] {
             guard NSWorkspace.shared.urlForApplication(withBundleIdentifier:browser.bundleID) != nil else { continue }
-            let tab = BrowserTabRecord(id:"identity-with-\"quote",window:"123",title:"Unused")
-            for source in [BrowserCatalogue.queryScript(browser),BrowserCatalogue.focusScript(browser,tab:tab)] {
+            for source in [BrowserCatalogue.queryScript(browser),BrowserCatalogue.focusHandler(browser)] {
                 let script = try XCTUnwrap(NSAppleScript(source:source)); var error:NSDictionary?
                 XCTAssertTrue(script.compileAndReturnError(&error),"\(browser.title): \(String(describing:error))")
             }
@@ -1531,9 +1601,11 @@ extension SettingsContractTests {
         let router = InputRouter(onState:{_ in},onSelect:{_ in XCTFail("Recorder must not select")},onCancel:{},onHealth:{_ in})
         let down = CGEvent(keyboardEventSource:nil,virtualKey:49,keyDown:true)!,up = CGEvent(keyboardEventSource:nil,virtualKey:49,keyDown:false)!
         down.flags = [.maskControl,.maskAlternate]
-        router.suspendActivation(true)
-        XCTAssertEqual(router.replayForTesting(snapshot:.init(),settings: .chord, events:[(.keyDown,down),(.keyUp,up)]),[false,false])
-        router.suspendActivation(false)
+        let recordings = Locked(0)
+        router.recordShortcut { _ in recordings.withValue { $0 += 1 } }
+        XCTAssertEqual(router.replayForTesting(snapshot:.init(),settings: .chord, events:[(.keyDown,down),(.keyUp,up)]),[true,true])
+        XCTAssertEqual(recordings.withValue { $0 },1); XCTAssertFalse(router.stateForTesting.active,"A recorded shortcut must not open the switcher")
+        router.recordShortcut(using:nil)
         XCTAssertEqual(router.replayForTesting(snapshot:.init(),settings: .chord, events:[(.keyDown,down),(.keyUp,up)]),[true,true])
     }
 }
@@ -1746,6 +1818,7 @@ extension SettingsContractTests {
             { $0.appearance.setColor("#abcdef",token:"selection",dark:true) },
             { $0.browsers.enabled = false }, { $0.browsers.automatic = false },
             { $0.browsers.selected = [.arc] }, { $0.browsers.range = .activeWindow },
+            { $0.windowActionsEnabled = false }, { $0.allDisplays = true },
             { $0.mode = .canopy }
         ]
         for change in changes {
@@ -1793,7 +1866,7 @@ extension SettingsContractTests {
         let source = SettingsModel.samples().resolvingTabOwners()
         var session = LabelSession(); let mapped = session.map(source)
         let window = mapped.windows[0], head = try XCTUnwrap(mapped.apps.first { $0.id.process == window.id.process }?.foldAddress)
-        try session.pin(window.id,code:head + "h",fold:true)
+        try session.pin(window.id,code:head + "h",namespace:.fold)
         model.receive(source,session:session); model.resetLabels()
         XCTAssertEqual(model.resetNamespace,.fold); XCTAssertTrue(model.candidate.foldPins.isEmpty)
         XCTAssertFalse(model.liveSession.foldPins.isEmpty)
@@ -2331,7 +2404,7 @@ final class ExclusionContractTests: XCTestCase {
         XCTAssertEqual(router.replayForTesting(snapshot: .init(), events: [event(48, flags: .maskCommand), event(48, repeatKey: true, flags: .maskCommand), event(48, down: false, flags: .maskCommand)]), [true, true, true])
         XCTAssertEqual(received.withValue { $0.count }, 1)
     }
-    @MainActor func testExclusionPersistenceUndoAndPreviewAcrossAllSixLayouts() throws {
+    @MainActor func testExclusionPersistenceUndoAndPreviewInEveryLayout() throws {
         let domain = "pl.tabnax.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -2557,8 +2630,6 @@ final class SearchShortcutContractTests: XCTestCase {
         XCTAssertEqual(replay([event(49,flags: left)]),[false])
         router.shortcutExceptionGate.set(false)
         XCTAssertEqual(replay([event(49,flags: left,repeated:true),event(49,.keyUp)]),[false,false])
-        router.suspendActivation(true)
-        XCTAssertEqual(replay([event(49,flags:left),event(49,.keyUp)]),[false,false])
         let recordings = Locked(0)
         router.recordShortcut { _ in recordings.withValue { $0 += 1 } }
         XCTAssertEqual(replay([event(49,flags:left),event(49,.keyUp)]),[true,true]); XCTAssertEqual(recordings.withValue { $0 },1)
@@ -2718,8 +2789,9 @@ extension SearchShortcutContractTests {
         XCTAssertTrue(editor.hasMarkedText())
         let before = editor.selectedRange()
         _ = router.replayForTesting(snapshot:router.stateForTesting.snapshot,settings:settings,events:[(.keyDown,event(49,flags:[.maskControl,.maskShift])),(.keyUp,event(49,.keyUp))])
-        await Task.yield()
-        try await Task.sleep(for:.milliseconds(30))
+        let drained = expectation(description:"Repeated search publications delivered")
+        CFRunLoopPerformBlock(CFRunLoopGetMain(),CFRunLoopMode.commonModes.rawValue) { drained.fulfill() }
+        CFRunLoopWakeUp(CFRunLoopGetMain()); await fulfillment(of:[drained],timeout:3)
         XCTAssertTrue(editor.hasMarkedText()); XCTAssertEqual(editor.string,"に"); XCTAssertEqual(editor.selectedRange(),before)
         XCTAssertFalse(presenter.control(field,textView:editor,doCommandBy:#selector(NSResponder.insertNewline(_:))), "IME owns Return while composing")
         XCTAssertFalse(presenter.control(field,textView:editor,doCommandBy:#selector(NSResponder.cancelOperation(_:))))
@@ -2818,6 +2890,19 @@ final class MultiDisplayContractTests: XCTestCase {
             p.dismiss(); XCTAssertTrue(held.allSatisfy { !$0.isVisible }); XCTAssertTrue(p.panels.isEmpty)
         } } }
     }
+    @MainActor func testReelReportsTheRowLengthOfTheDisplayBeingUsed() {
+        let p = SwitcherPresenter(); p.settings.allDisplays = true; p.settings.display = .main; p.allowsDesktopSpotlight = false
+        let narrow = SwitcherDisplay(id: 2, frame: CGRect(x:-640,y:0,width:640,height:900), visibleFrame: CGRect(x:-640,y:0,width:640,height:860), scale: 1)
+        p.displayProvider = { [self.synthetic[0], narrow] }
+        var reported: [Int] = []; p.onColumns = { reported.append($0) }
+        let windows = (0..<12).map { Target(id: .init(process: UUID(), window: UUID()), app: "App", title: "Window \($0)") }
+        p.present(opened(.init(windows: windows), mode: .reel), icons: [:], status: ""); defer { p.dismiss() }
+        XCTAssertEqual(reported.count, 1)
+        p.panels[1].makeKey()
+        XCTAssertEqual(reported.count, 2); XCTAssertLessThan(reported.last ?? 0, reported.first ?? 0)
+        p.panels[0].makeKey()
+        XCTAssertEqual(reported.last, reported.first)
+    }
     @MainActor func testDefaultAndEmbeddedStaySingleAndTopologyDropsEveryOldPanel() {
         let p = SwitcherPresenter(); p.allowsDesktopSpotlight = false
         var displays = synthetic; p.displayProvider = { displays }
@@ -2838,7 +2923,6 @@ final class MultiDisplayContractTests: XCTestCase {
         let connected = SwitcherDisplay.connected()
         guard connected.count > 1 else { throw XCTSkip("Actual simultaneous presentation requires multiple connected displays; synthetic coverage still runs.") }
         let source = snapshot()
-        var evidence: [[String: Any]] = []
         for mode in DisplayMode.allCases {
             let p = SwitcherPresenter(); p.settings.allDisplays = true; p.settings.display = .main
             p.settings.appearance.preset = .graphite; p.settings.appearance.desktopSpotlight.mode = .switcherOnly
@@ -2873,13 +2957,9 @@ final class MultiDisplayContractTests: XCTestCase {
             for panel in panels { XCTAssertEqual(try field(panel).stringValue,"rc") }
             XCTAssertEqual(state.highlightedTarget?.title,"rc")
             XCTAssertEqual(panels.filter { (try? field($0).currentEditor()) != nil }.count,1)
-            evidence.append(["mode":mode.rawValue,"query":state.query ?? "","highlight":state.highlightedTarget?.title ?? "",
-                "panels":panels.map { panel in ["frame":NSStringFromRect(panel.frame),"screenID":(panel.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0,"scale":panel.backingScaleFactor,"visible":panel.isVisible] as [String:Any] },"surfaceCount":regions.count,"spotlightCount":p.desktopSpotlight.panels.filter(\.isVisible).count])
-            let attachment = XCTAttachment(string: String(describing:evidence.last!)); attachment.name = "Connected displays \(mode)"; attachment.lifetime = .keepAlways; add(attachment)
-            if mode == .fold {
-                let directory = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("verification/competitive-gaps-2026-09-22")
-                try p.saveDisplayPreviews(to:directory.path)
-            }
+            let evidence: [String: Any] = ["mode":mode.rawValue,"query":state.query ?? "","highlight":state.highlightedTarget?.title ?? "",
+                "panels":panels.map { panel in ["frame":NSStringFromRect(panel.frame),"screenID":(panel.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0,"scale":panel.backingScaleFactor,"visible":panel.isVisible] as [String:Any] },"surfaceCount":regions.count,"spotlightCount":p.desktopSpotlight.panels.filter(\.isVisible).count]
+            let attachment = XCTAttachment(string: String(describing:evidence)); attachment.name = "Connected displays \(mode)"; attachment.lifetime = .keepAlways; add(attachment)
             let expected = try XCTUnwrap(state.highlightedTarget?.id)
             XCTAssertTrue(p.control(try field(mirror),textView:editor,doCommandBy:#selector(NSResponder.insertNewline(_:))))
             XCTAssertEqual(selected,[expected]); XCTAssertTrue(panels.allSatisfy { !$0.isVisible }); XCTAssertTrue(regions.isEmpty)
@@ -2888,8 +2968,6 @@ final class MultiDisplayContractTests: XCTestCase {
             _ = p.control(try field(mirror),textView:editor,doCommandBy:#selector(NSResponder.insertNewline(_:)))
             XCTAssertEqual(selected,[expected]); p.dismiss()
         }
-        let file = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("verification/competitive-gaps-2026-09-22/connected-displays.json")
-        try JSONSerialization.data(withJSONObject:evidence,options:[.prettyPrinted,.sortedKeys]).write(to:file)
     }
     @MainActor func testCompositionTransferCompletesOldEditorWithoutDuplicatingInput() throws {
         let p = SwitcherPresenter(); p.settings.allDisplays = true; p.settings.display = .main; p.allowsDesktopSpotlight = false

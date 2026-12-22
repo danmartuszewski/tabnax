@@ -154,11 +154,11 @@ private func target(_ title: String, app: String = "Browser", group: String = ""
     var bounded = restored
     for i in 0..<200 { bounded.remember(query: "query\(i)", target: b) }
     #expect(bounded.count == SearchMemory.capacity)
-    #expect(bounded.bonus(query: "private", target: b) == 0)
-    #expect(bounded.bonus(query: "query199", target: b) > 0)
+    #expect(bounded.bonuses(query: "private", targets: [b])[b.id] == nil)
+    #expect(bounded.bonuses(query: "query199", targets: [b])[b.id] != nil)
     // A new process/window ID with the same metadata can reuse a ranking hint only.
     let replacement = target(b.title)
-    #expect(restored.bonus(query: "private", target: replacement) > 0)
+    #expect(restored.bonuses(query: "private", targets: [replacement])[replacement.id] != nil)
     state.configureSearch(memory: nil)
     #expect(state.displayMatches.first?.id == a.id)
     var noEmpty = SearchMemory(); noEmpty.remember(query: "  ", target: a)
@@ -250,7 +250,7 @@ private func referenceScore(_ field: SearchField, _ term: String) -> Int? {
     for value in fields {
         let field = SearchField(value)
         for term in SearchText.terms(terms.joined(separator: " ")) {
-            #expect(field.score(term) == referenceScore(field, term), "\(value) / \(term)")
+            #expect(field.score(SearchTerm(term)) == referenceScore(field, term), "\(value) / \(term)")
         }
     }
 }
@@ -261,6 +261,5 @@ private func referenceScore(_ field: SearchField, _ term: String) -> Int? {
     var restored = renamed; restored.title = "Report"
     #expect(renamed != original)
     #expect(restored == original)
-    #expect(restored.searchText == original.searchText)
     #expect(search("rep", in: [restored]) == [restored.id])
 }

@@ -199,6 +199,25 @@ private func reelState(_ addresses: [String], columns: Int, history: FocusHistor
     _ = state.handle(.vertical(-1)); #expect(state.highlightedAction == .target(ids[0]))
 }
 
+@Test func reelRowsFollowTheDisplayTheHighlightMovedTo() {
+    var state = reelState(["a", "b", "c", "d", "e"], columns: 3)
+    let ids = state.displayTargets.map(\.id)
+    _ = state.handle(.highlight(.target(ids[0])))
+    state.gridColumns = 2 // A narrower display took over while the switcher was open.
+    _ = state.handle(.vertical(1)); #expect(state.highlightedAction == .target(ids[2]))
+    state.gridColumns = 12
+    _ = state.handle(.vertical(1)); #expect(state.highlightedAction == .target(ids[3]))
+}
+
+@Test func reelOpensBesideTheCurrentWindowWhenNoEarlierOneIsKnown() {
+    var state = reelState(["a", "b", "c"], columns: 12); state.cancel()
+    let ids = state.snapshot.windows.map(\.id)
+    var snapshot = state.snapshot; snapshot.history.observe(ids[1])
+    state.update(snapshot); state.open()
+    #expect(state.displayTargets.map(\.id) == [ids[1], ids[0], ids[2]])
+    #expect(state.highlightedAction == .target(ids[0]))
+}
+
 @Test func displayedLettersAreClaimedOnlyWhileTheyCanBeTyped() {
     var state = reelState(["m", "pj"], columns: 12)
     #expect(state.claimsLetter("m")); #expect(state.claimsLetter("p"))

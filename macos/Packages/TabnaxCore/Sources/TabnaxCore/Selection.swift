@@ -54,15 +54,12 @@ public struct Target: Equatable, Sendable {
     /// Windows and apps are self-owning and leave this nil.
     public var owner: UUID?
     /// Cached until searchable metadata changes, keeping normalization off the keystroke path.
-    public var searchText: String { search.text }
     private var search: SearchCache
     /// Derived entirely from app/title/group, which equality already compares, so it always
     /// compares equal: presenter change checks never re-walk every field's folded characters.
     private struct SearchCache: Equatable, Sendable {
-        let text: String
         let fields: [SearchField]
         init(app: String, title: String, group: String) {
-            text = SearchText.fold(app + " " + title + " " + group)
             fields = [app, title, group].map(SearchField.init)
         }
         static func == (_: Self, _: Self) -> Bool { true }
@@ -96,7 +93,6 @@ public struct Target: Equatable, Sendable {
 public enum AlphabetError: Error, Equatable { case invalid, exhausted }
 public struct AddressBook: Sendable {
     public static let rightHand = "jkluionmhp"
-    public static let leftHand = "asdfwercgq"
     public let alphabet: String
     public let capacity: Int
     public let policy: AssignmentPolicy
@@ -190,7 +186,6 @@ public struct AddressBook: Sendable {
         assigned = assigned.filter { live.contains($0.key) }
     }
     public var assignments: [TargetID: String] { assigned }
-    public var allocatedCount: Int { allocated.count }
 
 }
 
@@ -231,6 +226,9 @@ public struct SelectionState: Equatable, Sendable {
     public private(set) var prefix = "" { didSet { derived = .init() } }
     public private(set) var cursor = 0
     public private(set) var pointerFocus: NavigationAction?
+    /// The highlighted item went away and the cursor now sits on a neighbour nobody chose.
+    /// Letting go of the modifiers must not switch there; moving the highlight clears this.
+    private var highlightLost = false
     public private(set) var mode: DisplayMode = .shore { didSet { derived = .init() } }
     public private(set) var query: String? { didSet { derived = .init() } }
     /// Acknowledges native search edits even when publications coalesce or text repeats.
@@ -341,7 +339,7 @@ public struct SelectionState: Equatable, Sendable {
     private var navigationCount: Int { navigationItems.count }
     public mutating func configure(mode: DisplayMode) {
         self.mode = mode; ownerRanks = [:]; targets = Self.leaves(snapshot, mode: mode)
-        pointerFocus = nil; prefix = ""; cursor = 0; query = nil
+        pointerFocus = nil; prefix = ""; cursor = 0; query = nil; highlightLost = false
         if active { captureOrder() }
     }
     public mutating func update(_ new: CatalogueSnapshot) {
@@ -366,13 +364,14 @@ public struct SelectionState: Equatable, Sendable {
             else { self.pointerFocus = nil }
         }
         if let highlighted, let index = items.firstIndex(where: { $0.action == highlighted }) { cursor = index } else { cursor = min(cursor, max(0, items.count - 1)) }
+        if active, let highlighted, highlightedAction != highlighted { highlightLost = true }
     }
     public private(set) var session: UInt64 = 0
     /// Opens on the window used before the current one, like the system switcher, so Enter (or
     /// letting go in hold behavior) returns to it. Capture the chosen presentation order
     /// without changing addresses; the starting highlight still follows recency. Returns whether such a window was found.
     @discardableResult public mutating func open() -> Bool {
-        session &+= 1; pointerFocus = nil; prefix = ""; cursor = 0; query = nil
+        session &+= 1; pointerFocus = nil; prefix = ""; cursor = 0; query = nil; highlightLost = false
         openingHistory = snapshot.history; captureOrder(); active = true
         guard let index = openingIndex else { return false }
         cursor = index; return true
@@ -415,7 +414,7 @@ public struct SelectionState: Equatable, Sendable {
     /// the system switcher. A highlighted group stands for its most recently used member
     /// other than the current window, or its first listed member when none was observed.
     public mutating func commitHighlight() -> SelectionEffect {
-        guard active, query == nil, let action = highlightedAction else { return .none }
+        guard active, query == nil, !highlightLost, let action = highlightedAction else { return .none }
         switch action {
         case .target(let id): return select(id)
         case .branch(let code):
@@ -424,6 +423,17 @@ public struct SelectionState: Equatable, Sendable {
             let recent = focusHistory.recent.lazy.compactMap { id in usable.first { $0.id == id } }.first
             return (recent ?? usable.first).map { select($0.id) } ?? .none
         }
+    }
+    /// The window a switch to `id` should bring forward, for ordering the next opening before
+    /// that switch is confirmed. Nil when it cannot be told, or when the app is already in
+    /// front: a tab change inside one browser must not make its window the one to return to.
+    public func windowExpected(after id: TargetID) -> TargetID? {
+        let windows = snapshot.windows.filter(\.available)
+        if windows.contains(where: { $0.id == id }) { return id }
+        guard let target = targets.first(where: { $0.id == id }), target.isRunning,
+              openingHistory.current?.process != target.groupOwner else { return nil }
+        let own = windows.filter { $0.id.process == target.groupOwner }
+        return openingHistory.recent.first { recent in own.contains { $0.id == recent } } ?? (own.count == 1 ? own[0].id : nil)
     }
     /// Arrow keys across the layout: Fold steps into and out of an app, Canopy moves between
     /// app columns, Beacons steps through its plaques and Reel along its strip. A plain list ignores them.
@@ -459,7 +469,7 @@ public struct SelectionState: Equatable, Sendable {
         let columns = max(1, gridColumns), tiles = displayTargets
         guard mode == .reel, query == nil, tiles.count > columns,
               let here = tiles.firstIndex(where: { highlightedAction == .target($0.id) }) else {
-            return handle(direction > 0 ? .next : .previous, repeated: repeated)
+            return resolve(direction > 0 ? .next : .previous, repeated: repeated)
         }
         let stops = Dictionary(uniqueKeysWithValues: navigationItems.enumerated().map { ($1.action, $0) })
         let rows = (tiles.count + columns - 1) / columns, column = here % columns
@@ -482,6 +492,11 @@ public struct SelectionState: Equatable, Sendable {
         return targets.contains { $0.address.hasPrefix(prefix + letter) }
     }
     public mutating func handle(_ key: SelectionKey, repeated: Bool = false) -> SelectionEffect {
+        let effect = resolve(key, repeated: repeated)
+        if effect == .changed { highlightLost = false }
+        return effect
+    }
+    private mutating func resolve(_ key: SelectionKey, repeated: Bool) -> SelectionEffect {
         guard active else { return .none }
         // Held keys autorepeat; only movement should act on that, so every other
         // action stays a single shot even while its key is held down.

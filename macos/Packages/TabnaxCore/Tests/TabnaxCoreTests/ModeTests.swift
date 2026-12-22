@@ -164,34 +164,28 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     #expect(!moved.rendersSame(as: state))
 }
 
+/// Windows of three apps, deliberately out of app order: App 2, App 0, App 2, App 1, App 2.
+private func mixedApps() throws -> (CatalogueSnapshot, inCatalogueOrder: [TargetID], byFirstSeenApp: [TargetID], byAppList: [TargetID]) {
+    var snapshot = try modeFixture(5)
+    let w = snapshot.windows
+    snapshot.windows = [w[2], w[0], w[3], w[1], w[4]]
+    return (snapshot, snapshot.windows.map(\.id), [w[2], w[3], w[4], w[0], w[1]].map(\.id), [w[0], w[1], w[2], w[3], w[4]].map(\.id))
+}
+
 @Test func canopyNavigationKeepsFirstSeenGroupOrder() throws {
-    let snapshot = try modeFixture(10)
+    let (snapshot, _, expected, _) = try mixedApps()
     var state = SelectionState(); state.configure(mode: .canopy); state.update(snapshot); state.open()
-    var order: [UUID] = []
-    for target in state.targets where !order.contains(target.groupOwner) { order.append(target.groupOwner) }
-    let expected = order.flatMap { group in state.targets.filter { $0.groupOwner == group && $0.available } }.map { NavigationAction.target($0.id) }
-    #expect(state.navigationItems.map(\.action) == expected)
+    #expect(state.navigationItems.map(\.action) == expected.map { .target($0) })
 }
 
 @Test func searchWalksResultsInEachLayoutsOwnOrder() throws {
-    let snapshot = try modeFixture(10)
-    for mode in DisplayMode.allCases {
+    let (snapshot, flat, grouped, spine) = try mixedApps()
+    let expected: [(DisplayMode, [TargetID])] = [(.shore, grouped), (.beacons, flat), (.canopy, grouped), (.fold, spine), (.reel, flat)]
+    #expect(expected.map(\.0).count == DisplayMode.allCases.count)
+    for (mode, order) in expected {
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
         _ = state.handle(.beginSearch); _ = state.handle(.query(""))
-        let walked = state.navigationItems.map(\.action)
-        let results = state.displayMatches.filter(\.available)
-        // Every available result is reachable exactly once, and never through a branch.
-        #expect(Set(walked) == Set(results.map { .target($0.id) }), "\(mode)")
-        #expect(walked.count == results.count, "\(mode)")
-        guard mode == .shore || mode == .canopy || mode == .fold else { continue }
-        // Grouped layouts keep one app's results adjacent, matching their columns and spine.
-        let owners = walked.compactMap { action -> UUID? in
-            guard case .target(let id) = action else { return nil }
-            return results.first { $0.id == id }?.groupOwner
-        }
-        var seen: [UUID] = []
-        for owner in owners where seen.last != owner { seen.append(owner) }
-        #expect(seen.count == Set(seen).count, "\(mode)")
+        #expect(state.navigationItems.map(\.action) == order.map { .target($0) }, "\(mode)")
     }
 }
 

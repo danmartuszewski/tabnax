@@ -163,6 +163,11 @@ import UniformTypeIdentifiers
             Task { await VerificationHarness.run(fixturePath: verificationArgs[i + 1], outputPath: verificationArgs[i + 2]) }
             return
         }
+        // Unit tests are loaded into this app. They build what they need, so the host must not
+        // capture the keyboard, watch windows or open Settings while someone is working.
+        let environment = Foundation.ProcessInfo.processInfo.environment
+        if !verificationArgs.contains("--test-domain"),
+           environment["XCTestConfigurationFilePath"] != nil || environment["XCInjectBundleInto"] != nil { return }
         #endif
         if CommandLine.arguments.contains("--render-settings") || CommandLine.arguments.contains("--render-preview") {
             var document = preferences.document
@@ -292,10 +297,13 @@ import UniformTypeIdentifiers
             self?.input.stop(); self?.configureShortcutExceptions(enabled: false); self?.focus.cancel(); self?.setHealth(String(localized:"Accessibility was revoked. Enable it, then Retry."))
         }
         catalogue.onExternalActivation = { [weak self] pid in
+            // A switch we replaced a moment ago is only now coming forward. The newer one goes on.
+            if self?.focus.consumeSupersededActivation(pid) == true { return }
             let previewActivation = self?.focus.isPreviewActivation(pid) == true
+            let ownSwitch = self?.focus.isExpectedActivation(pid) == true || self?.browsers?.expectsActivation(pid) == true
             self?.focus.externalActivation(pid); self?.browsers?.externalActivation(pid)
             // A different app activation closes the open overlay; panel itself is nonactivating.
-            if !previewActivation && pid != Foundation.ProcessInfo.processInfo.processIdentifier { self?.input.hideForActivation() }
+            if !previewActivation && pid != Foundation.ProcessInfo.processInfo.processIdentifier { self?.input.hideForActivation(ownSwitch: ownSwitch) }
         }
         presenter.onChoose = { [weak self] id, session in
             guard let self else { return }
@@ -355,10 +363,13 @@ import UniformTypeIdentifiers
             self?.setHealth(outcome.message)
             if outcome.observed {
                 self?.catalogue.recordObservedFocus(outcome.id)
+                // An app row names no window, so read back which one actually came forward.
+                if outcome.id.window == nil { self?.catalogue.refresh() }
                 // A later switch that worked clears the warning left by one that did not.
                 self?.showStatusIcon()
             }
             if !outcome.observed {
+                self?.input.forgetUnconfirmedSwitches()
                 self?.catalogue.refresh()
                 self?.statusItem.button?.toolTip = outcome.message
                 self?.statusItem.button?.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: String(localized:"Tabnax focus was not confirmed"))

@@ -48,20 +48,6 @@ import Testing
     }
 }
 
-@Test func desktopSpotlightMigratesOldSettingsWithoutResettingAppearance() throws {
-    var original = SettingsDocument()
-    original.appearance.preset = .iris
-    original.appearance.source = .dark
-    original.appearance.setColor("#bbccdd", token: "selection", dark: true)
-    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
-    var appearance = try #require(json["appearance"] as? [String: Any])
-    appearance.removeValue(forKey: "desktopSpotlight"); json["appearance"] = appearance
-    let decoded = try JSONDecoder().decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: json)).validated()
-    #expect(decoded == original)
-    #expect(decoded.appearance.desktopSpotlight.enabled)
-    #expect(decoded.appearance.desktopSpotlight.dimmingOpacity == 0.75)
-}
-
 @Test func desktopSpotlightPersistsAndSanitizesOpacity() throws {
     for enabled in [false, true] {
         for opacity in [0.0, 0.35, 1.0] {

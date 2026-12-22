@@ -158,10 +158,6 @@ private struct Discovery: Sendable {
         for state in processes.values { removeObserver(state) }
         processes.removeAll(); icons.removeAll(); publish()
     }
-    func resetAddresses(alphabet: String) {
-        windowAddresses = try! AddressBook(alphabet: alphabet); appAddresses = try! AddressBook(alphabet: alphabet)
-        for state in processes.values { state.childAddresses = try! AddressBook(alphabet: alphabet) }; publish()
-    }
     /// Opening the switcher, Refresh and a failed focus are the user asking for current data, so
     /// they bypass the failure backoff that only exists to keep event-driven retries quiet.
     func refresh(force: Bool = true) {
@@ -217,12 +213,7 @@ private struct Discovery: Sendable {
         }
         for app in running.prefix(128) where processes[app.processIdentifier] == nil {
             let state = ProcessState(app, alphabet: windowAddresses.alphabet); processes[app.processIdentifier] = state
-            // Fixed 32-point raster bounds the icon cache to about 2 MiB / 128 apps.
-            if let source = app.icon {
-                let image = NSImage(size: NSSize(width: 32, height: 32))
-                image.lockFocus(); source.draw(in: NSRect(x: 0, y: 0, width: 32, height: 32)); image.unlockFocus()
-                icons[state.info.token] = image
-            }
+            if let source = app.icon { icons[state.info.token] = IconCache.raster(source) }
             installObserver(state)
         }
         return removed
@@ -523,9 +514,11 @@ private struct Discovery: Sendable {
                 // A result from the previous Space/app stack must not restore a
                 // stale spotlight after a newer activation cleared visibility.
                 guard generation == observationGeneration else { refreshGeometry(); return }
-                visibleIDs = Set(candidates.filter { candidate in
+                let seen = Set(candidates.filter { candidate in
                     visible.contains(candidate.id) && processes[candidate.pid]?.windows.contains { $0.id == candidate.id && $0.bounds == candidate.bounds } == true
-                }.map(\.id)); publish()
+                }.map(\.id))
+                // Bounds were published when they were read; this pass only decides visibility.
+                if seen != visibleIDs || !delivered { visibleIDs = seen; publish() }
                 if geometryDirty { refreshGeometry() }
             }
         }
@@ -536,21 +529,26 @@ private struct Discovery: Sendable {
         var windows: [Target] = [], apps: [Target] = [], registry: [TargetID: FocusTarget] = [:]
         var exhausted = false
         history.retain(live: Set(processes.values.flatMap { $0.windows.map(\.id) }))
+        let previous = Dictionary((snapshot.windows + snapshot.apps).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for state in processes.values.sorted(by: { $0.info.name.localizedStandardCompare($1.info.name) == .orderedAscending }) {
             let appID = TargetID(process: state.info.token)
             do {
                 let address = (try? appAddresses.address(for: appID)) ?? ""
-                apps.append(Target(id: appID, app: state.info.name, title: state.info.name, address: address, hidden: state.running.isHidden, bundleID: state.running.bundleIdentifier ?? ""))
+                var target = Self.reusing(previous[appID], id: appID, app: state.info.name, title: state.info.name, bundleID: state.running.bundleIdentifier ?? "")
+                target.address = address; target.hidden = state.running.isHidden
+                apps.append(target)
                 registry[appID] = FocusTarget(process: state.info, window: nil)
             }
             let appCode = (try? appAddresses.address(for: appID)) ?? ""
             for window in state.windows {
                 let address = (try? windowAddresses.address(for: window.id)) ?? ""
                 if address.isEmpty { exhausted = true }
-                windows.append(Target(id: window.id, app: state.info.name, title: window.title, address: address,
-                                      minimized: window.minimized, hidden: state.running.isHidden, available: window.available,
-                                      foldAddress: appCode.isEmpty ? "" : ((try? state.childAddresses.address(for: window.id)).map { appCode + $0 } ?? ""),
-                                      bounds: window.bounds, onScreen: visibleIDs.contains(window.id), elsewhere: window.elsewhere))
+                var target = Self.reusing(previous[window.id], id: window.id, app: state.info.name, title: window.title)
+                target.address = address
+                target.foldAddress = appCode.isEmpty ? "" : ((try? state.childAddresses.address(for: window.id)).map { appCode + $0 } ?? "")
+                target.minimized = window.minimized; target.hidden = state.running.isHidden; target.available = window.available
+                target.bounds = window.bounds; target.onScreen = visibleIDs.contains(window.id); target.elsewhere = window.elsewhere
+                windows.append(target)
                 if window.available { registry[window.id] = FocusTarget(process: state.info, window: window) }
             }
         }
@@ -583,6 +581,12 @@ private struct Discovery: Sendable {
         guard !unchanged else { return }
         delivered = true
         onChange?(snapshot, registry)
+    }
+    /// Building a target folds its app and title for search, which dominates a publish. Most
+    /// publishes change neither, so keep the prepared text. The caller sets every other field.
+    nonisolated static func reusing(_ previous: Target?, id: TargetID, app: String, title: String, bundleID: String = "") -> Target {
+        if let previous, previous.id == id, previous.app == app, previous.title == title, previous.bundleID == bundleID { return previous }
+        return Target(id: id, app: app, title: title, bundleID: bundleID)
     }
     private func schedulePublication() {
         publication.schedule { [weak self] in

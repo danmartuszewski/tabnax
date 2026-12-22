@@ -48,14 +48,6 @@ import Testing
     settings.activation.keyCode = 0; settings.activation.modifiers = 1 << 20
     #expect(settings.activation.valid)
 }
-@Test func contrastForAllPresetsAndCustomColors() {
-    for preset in ThemePreset.allCases { for dark in [true,false] { for color in ["#000000","#ffffff","#888888","#d9f68c"] {
-        var p = AppearancePreferences(); p.preset = preset; p.setColor(color,token:"keyBg",dark:dark); p.setColor(color,token:"selection",dark:dark)
-        let t = ThemeTokens.resolve(p,dark:dark)
-        #expect(t.key.contrast(t.keyText) >= 4.5)
-        #expect(t.surface.contrast(t.selection) >= 3)
-    } } }
-}
 @Test func placementsStayInUsableScreenForEveryModeAndAnchor() {
     for mode in DisplayMode.allCases { for anchor in Anchor.allCases {
         var p = Placement.defaults(for:mode); p.anchor = anchor
@@ -280,7 +272,7 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
     let source = CatalogueSnapshot(windows:[Target(id:window,app:"A",title:"Window")],apps:[Target(id:TargetID(process:p),app:"A",title:"A")],tabs:[Target(id:tab,app:"Arc",title:"Tab")])
     var labels = LabelSession()
     let tabAddress = labels.map(source).tabs[0].address
-    try labels.pin(window,code:"h"); try labels.pin(window,code:"jk",fold:true)
+    try labels.pin(window,code:"h"); try labels.pin(window,code:"jk",namespace:.fold)
     try labels.pin(tab,code:tabAddress,namespace:.pool)
     let before = labels.map(source)
     var foldReset = labels.resetting(.fold); let after = foldReset.map(source)
@@ -349,16 +341,27 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
     #expect(saved.display == .pointer)
 }
 
-@Test func cursorMovementPersistsAndOlderSettingsDefaultToOff() throws {
+@Test func settingsAddedLaterTakeTheirDefaultsInOlderDocuments() throws {
     var settings = SettingsDocument()
-    #expect(!settings.moveCursorToSelectedWindow)
-    settings.moveCursorToSelectedWindow = true
+    settings.activation.behavior = .hold
+    settings.appearance.preset = .iris; settings.appearance.source = .dark
+    settings.appearance.setColor("#bbccdd", token: "selection", dark: true)
+    settings.moveCursorToSelectedWindow = true; settings.windowActionsEnabled = false
+    settings.appearance.desktopSpotlight.enabled = false
     let data = try JSONEncoder().encode(settings)
     #expect(try JSONDecoder().decode(SettingsDocument.self, from: data).validated() == settings)
-    var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    legacy.removeValue(forKey: "moveCursorToSelectedWindow")
-    let restored = try JSONDecoder().decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: legacy))
-    settings.moveCursorToSelectedWindow = false
+
+    var older = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var appearance = try #require(older["appearance"] as? [String: Any])
+    appearance.removeValue(forKey: "desktopSpotlight"); older["appearance"] = appearance
+    older.removeValue(forKey: "moveCursorToSelectedWindow"); older.removeValue(forKey: "windowActionsEnabled")
+    let restored = try JSONDecoder().decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: older)).validated()
+    #expect(!restored.moveCursorToSelectedWindow); #expect(restored.windowActionsEnabled)
+    #expect(restored.appearance.desktopSpotlight.enabled)
+    #expect(restored.appearance.desktopSpotlight.dimmingOpacity == 0.75)
+    // Everything the older document did contain is untouched.
+    settings.moveCursorToSelectedWindow = false; settings.windowActionsEnabled = true
+    settings.appearance.desktopSpotlight = .init()
     #expect(restored == settings)
 }
 

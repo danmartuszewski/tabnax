@@ -17,6 +17,9 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
         var ids: [String:UUID] = [:]
         var tabs: [BrowserTabRecord] = []
         var healthy = false
+        /// What the last read reported. Kept while the next one runs, so Settings does not
+        /// flicker through "Available" on every refresh.
+        var lastRead: String?
     }
     @Published private(set) var status: [BrowserID:String] = [:] {
         didSet { if status != oldValue { onStatusChange?() } }
@@ -115,7 +118,7 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
                 lastKnownLaunch[browser] = (app.processIdentifier,app.launchDate)
             }
             if let cached = permissionCache[browser] {
-                next[browser] = cached == noErr ? "Available" : "Automation approval required"
+                next[browser] = cached == noErr ? connections[browser]?.lastRead ?? "Available" : "Automation approval required"
                 if cached != noErr { connections[browser]?.healthy = false }
             } else {
                 next[browser] = "Checking automation approval…"
@@ -145,8 +148,8 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
         permissionCache[browser] = result
         permissionCheckedAt[browser] = Date()
         guard connections[browser] != nil else { publish(); return }
-        status[browser] = result == noErr ? "Available" : "Automation approval required"
-        if result != noErr { connections[browser]?.healthy = false }
+        if result != noErr { connections[browser]?.healthy = false; connections[browser]?.lastRead = nil }
+        status[browser] = result == noErr ? connections[browser]?.lastRead ?? "Available" : "Automation approval required"
         // Publish revocations immediately, and fetch tabs after an approval arrives;
         // neither should depend on the next activation or settings edit.
         if result == noErr { refresh() } else { publish() }
@@ -161,7 +164,7 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
     func refresh() {
         guard observesSystem else { publish(); return }
         discover()
-        for browser in Self.builtIn where preferences.includes(browser) && status[browser] == "Available" && !busy.contains(browser) {
+        for browser in Self.builtIn where preferences.includes(browser) && permissionCache[browser] == noErr && !busy.contains(browser) {
             guard let generation = connections[browser]?.generation else { continue }
             busy.insert(browser)
             pendingRefreshOps += 1
@@ -171,8 +174,11 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
                     guard let self else { return }
                     busy.remove(browser)
                     if connections[browser]?.generation == generation, permissionCache[browser] == noErr {
-                        if let error = result.error { status[browser] = error; connections[browser]?.healthy = false }
-                        else { connections[browser]?.tabs = result.tabs; connections[browser]?.healthy = true; status[browser] = "Connected · \(result.tabs.count) tabs" }
+                        let report = result.error ?? "Connected · \(result.tabs.count) tabs"
+                        connections[browser]?.healthy = result.error == nil
+                        if result.error == nil { connections[browser]?.tabs = result.tabs }
+                        connections[browser]?.lastRead = report
+                        if status[browser] != report { status[browser] = report }
                     }
                     // Coalesce: a single refresh() cycle fires one async read per built-in
                     // browser (up to 4). Only publish once all of them have completed,
@@ -183,6 +189,11 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
             }
         }
         publish()
+    }
+    /// The browser we asked for a tab is coming forward.
+    func expectsActivation(_ pid: pid_t) -> Bool {
+        guard let expectedBrowser else { return false }
+        return NSRunningApplication(processIdentifier:pid)?.bundleIdentifier == expectedBrowser.bundleID
     }
     func externalActivation(_ pid: pid_t) {
         guard pid != Foundation.ProcessInfo.processInfo.processIdentifier else { return }
@@ -424,7 +435,6 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
         end timeout
         """
     }
-    nonisolated private static func literal(_ text:String) -> String { "\"" + text.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"") + "\"" }
     nonisolated private static func focus(_ browser:BrowserID,tab:BrowserTabRecord) -> ScriptResult {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier:browser.bundleID).first else { return .init(error:"Browser is closed") }
         // Identities travel as handler parameters, so one compilation serves every selection.
@@ -436,9 +446,6 @@ enum TabUnavailableReason: Equatable { case filteredByRange, connectionUnhealthy
         call.setDescriptor(parameters,forKeyword:keyDirectObject)
         let (result,error) = execute(browser,pid:app.processIdentifier,focus:true,source:{ Self.focusHandler(browser) },call:call)
         return .init(error:error,selected:result?.booleanValue ?? false)
-    }
-    nonisolated static func focusScript(_ browser:BrowserID,tab:BrowserTabRecord) -> String {
-        focusHandler(browser) + "\nreturn focusTab(\(literal(tab.window)),\(literal(tab.id)))\n"
     }
     nonisolated static func focusHandler(_ browser:BrowserID) -> String {
         let select = browser == .arc ? "select t" : "set active tab index of w to n"

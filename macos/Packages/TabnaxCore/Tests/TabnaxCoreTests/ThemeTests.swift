@@ -2,25 +2,6 @@ import Foundation
 import Testing
 @testable import TabnaxCore
 
-@Test func allSixThemesRoundTripThroughValidatedSettings() throws {
-    let expected: [ThemePreset] = [.graphite, .tabnax, .sage, .iris, .glass, .liquidGlass]
-    #expect(ThemePreset.allCases == expected)
-    for preset in expected {
-        var settings = SettingsDocument()
-        settings.mode = .canopy
-        settings.mouse = .clickAndWheel
-        settings.appearance.preset = preset
-        settings.appearance.source = .dark
-        settings.appearance.scale = .large
-        settings.appearance.strongOutlines = true
-        settings.appearance.setColor("#347890", token: "keyBg", dark: true)
-        let data = try JSONEncoder().encode(settings)
-        let restored = try JSONDecoder().decode(SettingsDocument.self, from: data).validated()
-        #expect(restored == settings)
-        #expect(ThemeTokens.resolve(restored.appearance, dark: true).key == RGB(hex: "#347890"))
-    }
-}
-
 @Test func legacyThemeRawValuesStillDecodeWithTheirOverrides() throws {
     // These strings are persisted identifiers, independent of the names shown in Settings.
     let legacy: [(String, ThemePreset)] = [
@@ -44,6 +25,7 @@ import Testing
 }
 
 @Test func themeAndToneOverridesSurviveSwitchingPersistenceAndScopedResets() throws {
+    #expect(ThemePreset.allCases == [.graphite, .tabnax, .sage, .iris, .glass, .liquidGlass])
     var settings = SettingsDocument()
     let colors = ["#102030", "#203040", "#304050", "#405060", "#506070", "#607080"]
     for (index, preset) in ThemePreset.allCases.enumerated() {
@@ -88,7 +70,7 @@ import Testing
             var appearance = AppearancePreferences(); appearance.preset = preset
             let standard = ThemeTokens.resolve(appearance, dark: dark)
             // Equal-to-surface overrides exercise automatic selection correction.
-            for custom in [nil, "#000000", "#ffffff", "#888888", standard.surface.hex] as [String?] {
+            for custom in [nil, "#000000", "#ffffff", "#888888", "#d9f68c", standard.surface.hex] as [String?] {
                 if let custom {
                     appearance.setColor(custom, token: "keyBg", dark: dark)
                     appearance.setColor(custom, token: "selection", dark: dark)

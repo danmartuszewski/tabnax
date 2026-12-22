@@ -30,6 +30,7 @@ When changing an existing build’s signing identity, Xcode can retain an embedd
 | --- | --- |
 | `make check` | Public-file policy, relative links, self-contained site assets, scanner regressions, dev runner, browser companion protocol, settings model tests. |
 | `make test-core` | Pure Swift models. |
+| `make test-quiet` | Core package and the native tests that open no windows and take no input, for running while you work. |
 | `make test-native` | Core package, controlled fixture build, native XCTest contracts. |
 | `make test-ui` | Native tests plus UI automation using isolated preferences and app identity. |
 | `make audit` | Redacted secret scan of current candidate files and all Git history. Requires Gitleaks. |

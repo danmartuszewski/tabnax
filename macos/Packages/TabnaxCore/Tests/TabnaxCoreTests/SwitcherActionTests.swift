@@ -136,15 +136,3 @@ import Testing
     state.update(.init(apps: [closed]))
     #expect(state.actionMenuItems.allSatisfy { $0.target == nil && $0.disabledReason != nil })
 }
-
-@Test func actionsSettingLoadsOlderDocumentsAndRoundTripsOff() throws {
-    var document = SettingsDocument(); document.windowActionsEnabled = false
-    let data = try JSONEncoder().encode(document)
-    #expect(try JSONDecoder().decode(SettingsDocument.self, from: data).windowActionsEnabled == false)
-    var old = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-    old.removeValue(forKey: "windowActionsEnabled")
-    let migrated = try JSONDecoder().decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: old))
-    #expect(migrated.windowActionsEnabled)
-    #expect(migrated.selection == document.selection)
-    #expect(migrated.activation == document.activation)
-}
