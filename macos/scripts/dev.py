@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from build_lock import build_lock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,9 +122,10 @@ class Runner:
                 if not self.helper.exists() or source.stat().st_mtime_ns > self.helper.stat().st_mtime_ns:
                     self.run(["/usr/bin/xcrun", "swiftc", source, "-module-cache-path",
                               self.work / "ModuleCache", "-o", self.helper], output)
-                self.run(["/usr/bin/xcodebuild", "-quiet", "-project", "Tabnax.xcodeproj", "-scheme", "Tabnax",
-                          "-configuration", "Debug", "-destination", "platform=macOS,arch=arm64",
-                          "-derivedDataPath", self.derived, "build"], output)
+                with build_lock(self.derived):
+                    self.run(["/usr/bin/xcodebuild", "-quiet", "-project", "Tabnax.xcodeproj", "-scheme", "Tabnax",
+                              "-configuration", "Debug", "-destination", "platform=macOS,arch=arm64",
+                              "-derivedDataPath", self.derived, "build"], output)
                 product = self.derived / "Build/Products/Debug/Tabnax.app"
                 if self.staged.exists():
                     shutil.rmtree(self.staged)
