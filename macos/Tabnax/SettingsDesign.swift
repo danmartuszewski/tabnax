@@ -218,7 +218,7 @@ private struct MiniatureSwitcher: View {
     let mode: DisplayMode
     let tokens: ThemeTokens
     let targets: [Target]
-    private var grid: Bool { mode == .lattice || mode == .canopy }
+    private var grid: Bool { mode == .canopy }
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
             Text(mode == .beacons ? "Window bank" : "Windows, tabs & apps").font(.system(size:8,weight:.semibold))
@@ -234,7 +234,6 @@ private struct MiniatureSwitcher: View {
                     VStack(spacing:5) { ForEach(targets.indices.filter { targets[$0].groupOwner == targets.first?.groupOwner }.prefix(2),id:\.self) { row($0) } }
                 }
             } else {
-                if mode == .relay { Text("↵ Return to previous").font(.system(size:7)).foregroundStyle(Color(nsColor:NSColor(tokens.selection))) }
                 ForEach(0..<min(targets.count,mode == .beacons ? 2 : 4),id:\.self) { row($0) }
             }
             Spacer(minLength:0)

@@ -85,6 +85,15 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     var onRecordingChange: ((Bool) -> Void)?
     private var recorder: Any?
     private var hasPinDraft = false
+    private struct PendingColor {
+        var hex: String
+        var token: String
+        var dark: Bool
+        var appearance: AppearancePreferences
+    }
+    private var pendingColors: [String: PendingColor] = [:]
+    private var colorFlushScheduled = false
+    private var sourceEditGeneration: UInt = 0
     init(preferences: Preferences, loginService: LoginItemService = LoginItemService()) {
         self.loginService = loginService
         self.preferences = preferences; draft = preferences.document.selection
@@ -219,6 +228,45 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
             if preview { refreshPreview() }
         }
     }
+    /// AppKit color wells may call their binding while SwiftUI updates them.
+    /// Ignore unchanged values, then coalesce actual edits outside that update.
+    /// Capture the preset/tone so an old well cannot edit a newly selected theme.
+    func stageColor(_ color: RGB, token: String, preset: ThemePreset, dark: Bool) {
+        let appearance = preferences.document.appearance
+        guard !preferences.readOnly, appearance.preset == preset, colorToneDark == dark,
+              token == "keyBg" || token == "selection" else { return }
+        let tokens = ThemeTokens.resolve(appearance, dark: dark)
+        let key = "\(preset.rawValue)/\(dark)/\(token)"
+        guard color.hex != (token == "keyBg" ? tokens.key : tokens.selection).hex else {
+            pendingColors.removeValue(forKey: key); return
+        }
+        pendingColors[key] = PendingColor(hex: color.hex, token: token, dark: dark, appearance: appearance)
+        guard !colorFlushScheduled else { return }
+        colorFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let edits = Array(pendingColors.values); pendingColors = [:]; colorFlushScheduled = false
+            let current = preferences.document.appearance
+            var updated = current
+            for edit in edits where edit.appearance == current && edit.dark == colorToneDark {
+                updated.setColor(edit.hex, token: edit.token, dark: edit.dark)
+            }
+            if updated != current { change(preview: false) { $0.appearance = updated } }
+        }
+    }
+    /// The macOS segmented picker invokes this binding during its view update.
+    /// Commit after that update, and discard callbacks superseded by another edit.
+    func stageAppearanceSource(_ source: AppearanceSource) {
+        sourceEditGeneration &+= 1
+        let generation = sourceEditGeneration
+        let original = preferences.document.appearance.source
+        guard original != source, !preferences.readOnly else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, sourceEditGeneration == generation,
+                  preferences.document.appearance.source == original else { return }
+            change(preview: false) { $0.appearance.source = source }
+        }
+    }
     func stage() {
         do {
             candidate = try stagedSession()
@@ -314,6 +362,8 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
         _ = previewState.select(id); previewMessage = String(localized:"Preview selection accepted"); previewState.open()
     }
     func restoreDefaults() {
+        pendingColors.removeAll()
+        sourceEditGeneration &+= 1
         if preferences.commit(SettingsDocument(),message:String(localized:"Defaults restored. OS permissions are unchanged."),forceCheckpoint:true) {
             let session = LabelSession(); onApply?(session); liveSession = session; discard()
         }
@@ -533,14 +583,14 @@ private struct SettingsView: View {
                         }
                     }
                     Spacer()
-                    Button(String(localized:"Discard")) { model.discard() }.disabled(!model.dirty && model.labelError.isEmpty)
+                    Button(String(localized:"Discard")) { model.discard() }.disabled(!model.dirty && model.labelError.isEmpty).accessibilityIdentifier("discard-labels")
                     Button(String(localized:"Apply letters")) { model.apply() }.buttonStyle(.borderedProminent)
                         .disabled(!model.dirty || !model.labelError.isEmpty || preferences.readOnly).accessibilityIdentifier("apply-labels")
                 }.padding(.horizontal,24).padding(.vertical,12).background(.bar)
             }
             Divider()
             HStack {
-                Button(String(localized:"Restore defaults…")) { confirmRestore = true }.disabled(preferences.readOnly)
+                Button(String(localized:"Restore defaults…")) { confirmRestore = true }.disabled(preferences.readOnly).accessibilityIdentifier("restore-defaults")
                 Text(preferences.message).font(.system(size:11)).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.trailing).accessibilityIdentifier("settings-status")
                 Button(String(localized:"Undo")) { preferences.undo(); model.discard() }.disabled(!preferences.canUndo || model.dirty).keyboardShortcut("z",modifiers:.command)
                     .help(model.dirty ? "Apply or discard your letter draft before undoing saved changes." : "Undo the last saved settings change.")
@@ -604,8 +654,8 @@ private struct SettingsView: View {
                         .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("shortcut-recording-hint")
                 }
                 HStack {
-                    Button("Use ⌘ Tab") { model.stopRecorder(); model.change(preview:false) { $0.activation.useCommandTab() } }.disabled(doc.activation.isCommandTab)
-                    Button("Use ⌃⌥ Space") { model.stopRecorder(); model.change(preview:false) { $0.activation.restoreChord() } }.disabled(doc.activation.isChord)
+                    Button("Use ⌘ Tab") { model.stopRecorder(); model.change(preview:false) { $0.activation.useCommandTab() } }.disabled(doc.activation.isCommandTab).accessibilityIdentifier("use-command-tab")
+                    Button("Use ⌃⌥ Space") { model.stopRecorder(); model.change(preview:false) { $0.activation.restoreChord() } }.disabled(doc.activation.isChord).accessibilityIdentifier("use-chord")
                 }
                 if doc.activation.isCommandTab { help(String(localized:"Command–Tab replaces the macOS app switcher while Tabnax has keyboard access. It may be unavailable during Secure Input, such as in a password field.")) }
                 Picker("Behavior",selection:binding(\.activation.behavior)) { Text("Press to open").tag(ActivationBehavior.latch); Text("Hold to show").tag(ActivationBehavior.hold) }.accessibilityIdentifier("activation-behavior")
@@ -613,7 +663,7 @@ private struct SettingsView: View {
                 DisclosureGroup("Keyboard details") {
                     VStack(alignment:.leading,spacing:8) {
                         help(doc.activation.behavior == .hold ? String(localized:"A quick press and release returns to the previous window, when one is available. You can release the shortcut’s main key while keeping its modifiers down. Typing after cycling cancels selection on release.") : String(localized:"Tab and the arrow keys move the highlight. Cycling while the opening modifiers are still held selects on release, unless you type afterward. Pressing the shortcut again after releasing closes the switcher, except Command–Tab, which keeps cycling."))
-                        help(String(localized:"Type a complete letter address to switch immediately. Enter selects the highlight; in Relay’s main view, Enter returns to the previous window. Press / to search. Escape goes back; clicking outside closes the switcher."))
+                        help(String(localized:"Type a complete letter address to switch immediately. Enter selects the highlight. Press / to search. Escape goes back; clicking outside closes the switcher."))
                     }.padding(.top,4)
                 }.font(.system(size:12))
                 if doc.activation.behavior == .hold {
@@ -650,7 +700,7 @@ private struct SettingsView: View {
             }.disabled(preferences.readOnly)
             group(String(localized:"Mouse & trackpad")) {
                 Picker("Mouse control",selection:binding(\.mouse)) { Text("Off").tag(MouseControl.off); Text("Click to select").tag(MouseControl.click); Text("Click + wheel selection").tag(MouseControl.clickAndWheel) }.accessibilityIdentifier("mouse-control")
-                help(doc.mouse == .off ? String(localized:"Clicks on switcher items and scrolling are ignored. Keyboard, search editing and accessibility actions remain available.") : doc.mouse == .click ? String(localized:"Click an item to switch. Scroll normally through long lists.") : String(localized:"Scroll over the switcher to move the highlight. Click or press Enter to select; in Relay’s main view, Enter returns to the previous window. Scrolling and hovering never select an item."))
+                help(doc.mouse == .off ? String(localized:"Clicks on switcher items and scrolling are ignored. Keyboard, search editing and accessibility actions remain available.") : doc.mouse == .click ? String(localized:"Click an item to switch. Scroll normally through long lists.") : String(localized:"Scroll over the switcher to move the highlight. Click or press Enter to select. Scrolling and hovering never select an item."))
                 Toggle("Move cursor to selected window",isOn:binding(\.moveCursorToSelectedWindow)).accessibilityIdentifier("move-cursor-to-selected-window")
                 help(String(localized:"Place the cursor at the center of the window after switching to it. Applies to window selections, including keyboard shortcuts."))
             }.disabled(preferences.readOnly)
@@ -667,7 +717,7 @@ private struct SettingsView: View {
                     ForEach(TraversalOrder.allCases, id: \.self) { order in Text(order.title).tag(order) }
                 }.accessibilityIdentifier("traversal-order")
                 help(doc.traversalOrder.explanation)
-                help(String(localized:"Order is fixed while the switcher is open. App groups stay together; their first ordered child sets the group position. Direct letters stay unchanged. Stronger search matches still come first."))
+                help(String(localized:"Order is fixed while the switcher is open. Canopy and Fold keep each app’s windows together. Direct letters stay unchanged. Stronger search matches still come first."))
                 Toggle("Show window actions menu",isOn:binding(\.windowActionsEnabled)).accessibilityIdentifier("window-actions-enabled")
                 help(String(localized:"Use the ellipsis button or Command–Period for window actions and their shortcuts: Command-W to close, Command-M to minimize, Command-R to restore, Command-H to hide or unhide, Control-Command-Z to zoom and Control-Command-F for full screen. Actions keep the switcher open after modifier release; close dismisses it. App and browser-tab rows only offer applicable actions. Command-Q and Option restore remain available when this setting is off."))
                 Toggle("Include minimized windows",isOn:binding(\.includeMinimized))
@@ -944,7 +994,7 @@ private struct SettingsView: View {
                 }
             }.disabled(preferences.readOnly)
             group(String(localized:"Appearance")) {
-                Picker("Appearance",selection:binding(\.appearance.source)) { Text("System").tag(AppearanceSource.system); Text("Light").tag(AppearanceSource.light); Text("Dark").tag(AppearanceSource.dark) }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("appearance-source")
+                Picker("Appearance",selection:Binding(get:{ doc.appearance.source },set:{ model.stageAppearanceSource($0) })) { Text("System").tag(AppearanceSource.system); Text("Light").tag(AppearanceSource.light); Text("Dark").tag(AppearanceSource.dark) }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("appearance-source")
                 help(String(localized:"Applies to Settings and the switcher. System follows your Mac’s appearance."))
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:80),spacing:8),count:3),spacing:8) {
                     ForEach(ThemePreset.allCases,id:\.self) { preset in
@@ -972,12 +1022,13 @@ private struct SettingsView: View {
         }
     }
     private func colorRow(_ title:String,token:String) -> some View {
-        let t = ThemeTokens.resolve(doc.appearance,dark:model.colorToneDark)
+        let dark = model.colorToneDark, preset = doc.appearance.preset
+        let t = ThemeTokens.resolve(doc.appearance,dark:dark)
         let fallback = token == "keyBg" ? t.key : t.selection
         let hex = doc.appearance.overrides[doc.appearance.preset.rawValue]?[model.colorToneDark ? "dark" : "light"]?[token]
         return HStack(spacing:8) {
             Text(title).font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading)
-            ColorPicker(title,selection:Binding(get:{ Color(nsColor:NSColor(RGB(hex:hex ?? fallback.hex) ?? fallback)) },set:{c in model.change(preview:false) { $0.appearance.setColor(NSColor(c).rgb.hex,token:token,dark:model.colorToneDark) }}),supportsOpacity:false).labelsHidden()
+            ColorPicker(title,selection:Binding(get:{ Color(nsColor:NSColor(RGB(hex:hex ?? fallback.hex) ?? fallback)) },set:{c in model.stageColor(NSColor(c).rgb,token:token,preset:preset,dark:dark) }),supportsOpacity:false).labelsHidden()
                 .disabled(preferences.readOnly).accessibilityLabel("\(title), \(model.colorToneDark ? "dark" : "light") colors")
                 .accessibilityIdentifier("appearance-color-\(token)")
             Button("Reset") { model.change(preview:false) { $0.appearance.resetColor(token,dark:model.colorToneDark) } }.disabled(hex == nil || preferences.readOnly)
@@ -1055,7 +1106,7 @@ private struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius:9)).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.primary.opacity(0.18),lineWidth:0.5))
                     .shadow(color:.black.opacity(0.10),radius:10,y:5).padding(12)
                     .background { PreviewWallpaper().clipShape(RoundedRectangle(cornerRadius:10)) }.accessibilityIdentifier("native-live-preview")
-                HStack(spacing:6) { Button("↑") { model.previewKey(.previous) }.accessibilityLabel("Previous preview item"); Button("↓") { model.previewKey(.next) }.accessibilityLabel("Next preview item"); Button("Enter") { model.previewKey(.enter) }.help(doc.mode == .relay && model.previewState.query == nil ? "Return to the previous window in this preview." : "Select the highlighted preview item."); Button("Back") { model.previewKey(.escape) }.help("Clear the current search or letter prefix."); Spacer(); Button("Search") { model.previewKey(.beginSearch) } }.controlSize(.small)
+                HStack(spacing:6) { Button("↑") { model.previewKey(.previous) }.accessibilityLabel("Previous preview item"); Button("↓") { model.previewKey(.next) }.accessibilityLabel("Next preview item"); Button("Enter") { model.previewKey(.enter) }.help("Select the highlighted preview item."); Button("Back") { model.previewKey(.escape) }.help("Clear the current search or letter prefix."); Spacer(); Button("Search") { model.previewKey(.beginSearch) } }.controlSize(.small)
                 Text(model.previewMessage).font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 help(String(localized:"Preview actions stay here. Use your shortcut to switch real windows."))
             }

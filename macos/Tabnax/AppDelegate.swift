@@ -2,6 +2,7 @@ import AppKit
 import ServiceManagement
 import ApplicationServices
 import TabnaxCore
+import UniformTypeIdentifiers
 
 @main @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences = Preferences(defaults: AppDelegate.settingsDefaults())
@@ -70,21 +71,92 @@ import TabnaxCore
     static func main() {
         let args = CommandLine.arguments
         if args.last == "tabnax@tabnax.local" { BrowserBridge.runNativeHost(); return }
+        if let i = args.firstIndex(of: "--restart-after") {
+            guard args.indices.contains(i + 1), let previous = pid_t(args[i + 1]), InstanceLease.waitForExit(of: previous) else {
+                fputs("Previous Tabnax instance did not exit; keep using it or reopen the app.\n", stderr); exit(2)
+            }
+        }
+        if let i = args.firstIndex(of: "--diagnostics-output") {
+            guard args.indices.contains(i + 1) else { fputs("--diagnostics-output requires a file path\n", stderr); exit(2) }
+            do { try Diagnostics.collect().write(to: URL(fileURLWithPath: args[i + 1])) }
+            catch { fputs("Diagnostic export failed: \(error)\n", stderr); exit(1) }
+            return
+        }
         if args.contains("--diagnostics") {
             print("accessibilityTrusted=\(AXIsProcessTrusted())")
             print("architecture=arm64; deployment=macOS15; input=sessionEventTap; network=none")
             return
         }
         let app = NSApplication.shared
+        let environment = Foundation.ProcessInfo.processInfo.environment
+        let isolated = args.contains("--test-domain") || args.contains("--demo")
+            || args.contains("--render-settings") || args.contains("--render-preview")
+            || environment["XCTestConfigurationFilePath"] != nil || environment["XCInjectBundleInto"] != nil
+        var instanceLease: InstanceLease?
+        if !isolated {
+            do {
+                let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                            appropriateFor: nil, create: true).appendingPathComponent("Tabnax", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                instanceLease = try InstanceLease.acquire(at: directory.appendingPathComponent("instance.lock"))
+            } catch {
+                let alert = NSAlert(); alert.messageText = "Tabnax could not start"
+                alert.informativeText = "The app could not acquire its instance lock: \(error.localizedDescription)"
+                alert.runModal(); return
+            }
+            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "pl.tabnax.Tabnax")
+                .first { $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated }
+            if instanceLease == nil || existing != nil {
+                _ = existing?.activate(options: [])
+                return
+            }
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        Trace.log.notice("Startup began version=\(version, privacy: .public) build=\(build, privacy: .public) pid=\(getpid(), privacy: .public) isolated=\(isolated, privacy: .public)")
         let delegate = AppDelegate(); app.delegate = delegate
+        Trace.log.notice("App initializers completed")
+        #if DEBUG
+        if let i = args.firstIndex(of: "--verify-startup") {
+            guard args.indices.contains(i + 1), let domain = args.firstIndex(of: "--test-domain"),
+                  args.indices.contains(domain + 1), args[domain + 1].hasPrefix("pl.tabnax.tests.") else {
+                fputs("Startup verification requires an output path and an isolated --test-domain.\n", stderr)
+                exit(2)
+            }
+            delegate.verifyStartup(outputPath: args[i + 1])
+            return
+        }
+        #endif
         app.setActivationPolicy(.accessory)
-        withExtendedLifetime(delegate) { app.run() }
+        withExtendedLifetime((delegate, instanceLease)) { app.run() }
     }
+    #if DEBUG
+    /// Exercise the real app's initializers and cross-module value copies without
+    /// starting keyboard capture, browser connections, or changing real preferences.
+    private func verifyStartup(outputPath: String) {
+        labelSession = LabelSession(selection: preferences.document.selection)
+        let target = Target(id: TargetID(process: UUID(), window: UUID()), app: "Startup fixture", title: "Window")
+        let mapped = labelSession.map(CatalogueSnapshot(windows: [target]))
+        var checkpoint = labelSession
+        let copied = checkpoint.map(CatalogueSnapshot(windows: [target]))
+        let passed = !mapped.windows[0].address.isEmpty && mapped.windows[0].address == copied.windows[0].address
+        do {
+            let report: [String: Any] = ["passed": passed, "preferencesReadOnly": preferences.readOnly,
+                                       "alphabet": copied.alphabet, "pid": getpid()]
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+                .write(to: URL(fileURLWithPath: outputPath), options: .atomic)
+        } catch {
+            fputs("Startup report failed: \(error)\n", stderr); exit(1)
+        }
+        exit(passed ? 0 : 1)
+    }
+    #endif
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !CommandLine.arguments.contains("--demo") { showSettings(nil) }
         return true
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Trace.log.notice("Application launch callback began")
         #if DEBUG
         let verificationArgs = CommandLine.arguments
         if let i = verificationArgs.firstIndex(of: "--verify-fixture"), verificationArgs.indices.contains(i + 2) {
@@ -277,7 +349,11 @@ import TabnaxCore
         focus.onOutcome = { [weak self] outcome in
             self?.shortcutExceptions.refresh()
             self?.setHealth(outcome.message)
-            if outcome.observed { self?.catalogue.recordObservedFocus(outcome.id) }
+            if outcome.observed {
+                self?.catalogue.recordObservedFocus(outcome.id)
+                // A later switch that worked clears the warning left by one that did not.
+                self?.showStatusIcon()
+            }
             if !outcome.observed {
                 self?.catalogue.refresh()
                 self?.statusItem.button?.toolTip = outcome.message
@@ -382,7 +458,7 @@ import TabnaxCore
         editRoot.submenu = edit; main.addItem(editRoot); NSApp.mainMenu = main
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: String(localized:"Tabnax"))
+        showStatusIcon()
         statusItem.button?.toolTip = String(localized:"Tabnax — \(shortcutTitle(preferences.document.activation))")
         let menu = NSMenu(title: String(localized:"Tabnax"))
         menu.delegate = self
@@ -424,6 +500,7 @@ import TabnaxCore
             updates.start()
         }
         let recovery = NSMenu(title: String(localized:"Troubleshooting"))
+        _ = addItem(String(localized:"Export diagnostics…"), symbol: "doc.text.magnifyingglass", action: #selector(exportDiagnostics), to: recovery)
         _ = addItem(String(localized:"Refresh Windows"), symbol: "arrow.clockwise", action: #selector(refresh), to: recovery)
         _ = addItem(String(localized:"Restart Tabnax"), symbol: "arrow.triangle.2.circlepath", action: #selector(restart), to: recovery)
         let recoveryItem = NSMenuItem(title: String(localized:"Troubleshooting"), action: nil, keyEquivalent: "")
@@ -435,6 +512,17 @@ import TabnaxCore
     }
     func menuWillOpen(_ menu: NSMenu) { updateMenuHeader() }
     @objc private func checkForUpdates() { updates.checkForUpdates() }
+    @objc private func exportDiagnostics() {
+        let panel = NSSavePanel(); panel.nameFieldStringValue = "Tabnax-diagnostics.json"
+        panel.allowedContentTypes = [.json]
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor [weak self] in
+                do { try await Diagnostics.export(to: url); self?.setHealth(String(localized:"Diagnostics saved.")) }
+                catch { self?.setHealth(String(localized:"Could not save diagnostics: \(error.localizedDescription)")) }
+            }
+        }
+    }
     private func showPendingUpdate(_ pending: Bool) {
         updateMenuItem?.title = pending ? String(localized:"Update Available…") : String(localized:"Check for Updates…")
         updateMenuItem?.image = NSImage(systemSymbolName: pending ? "arrow.down.circle.fill" : "arrow.down.circle", accessibilityDescription: nil)
@@ -459,6 +547,9 @@ import TabnaxCore
             if let status = statuses[id], !healthy(status) { return String(localized:"\(id.title): \(status). Check Settings → Browser tabs.") }
         }
         return nil
+    }
+    private func showStatusIcon() {
+        statusItem?.button?.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: String(localized:"Tabnax"))
     }
     private func setHealth(_ message: String) {
         health = message
@@ -491,8 +582,9 @@ import TabnaxCore
         // call lands, since it shares our process rather than forking immediately.
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", Bundle.main.bundlePath]
-        try? task.run()
+        task.arguments = ["-n", Bundle.main.bundlePath, "--args", "--restart-after", String(getpid())]
+        do { try task.run() }
+        catch { setHealth(String(localized:"Could not restart Tabnax: \(error.localizedDescription)")); return }
         NSApp.terminate(nil)
     }
     @objc private func showSettings(_ sender: Any?) {
@@ -569,7 +661,7 @@ import TabnaxCore
     /// A minimized window counts: it comes back without passing through showSettings().
     private var settingsVisible: Bool { settings?.window.map { $0.isVisible || $0.isMiniaturized } ?? false }
     private func loadDemo() {
-        var book = try! AddressBook()
+        var book = try! AddressBook(), heads = try! AddressBook()
         var children: [UUID: AddressBook] = [:]
         var apps: [Target] = []
         var specs = [("Xcode", "Tabnax · InputRouter.swift"), ("Safari", "Tabnax · Keyboard guide"),
@@ -585,7 +677,8 @@ import TabnaxCore
                          "Terminal": "com.apple.Terminal", "Notes": "com.apple.Notes", "Figma": "com.figma.Desktop"]
         var processIDs: [String: UUID] = [:]
         demoIcons.removeAll()
-        // Apps and windows now draw addresses from the same shared pool.
+        // As in LabelSession: every sample app has windows, so it takes only a Fold/Canopy letter
+        // and leaves the flat ones to its windows.
         var appCodes: [UUID: String] = [:]
         let targets = specs.enumerated().map { index, spec in
             let token = processIDs[spec.0] ?? UUID(); processIDs[spec.0] = token
@@ -594,9 +687,9 @@ import TabnaxCore
             }
             let appID = TargetID(process: token)
             if appCodes[token] == nil {
-                let appCode = try! book.address(for: appID)
+                let appCode = try! heads.address(for: appID)
                 appCodes[token] = appCode
-                apps.append(Target(id: appID, app: spec.0, title: spec.0, address: appCode, foldAddress: appCode))
+                apps.append(Target(id: appID, app: spec.0, title: spec.0, foldAddress: appCode))
             }
             let id = TargetID(process: token, window: UUID())
             if children[token] == nil { children[token] = try! AddressBook() }
@@ -620,7 +713,7 @@ import TabnaxCore
            let requested = TraversalOrder(rawValue: args[i+1]) { order = requested }
         #endif
         demoState.configure(ordering: order)
-        demoState.update(.init(windows: targets, apps: apps, allocated: book.allocated, history: history)); demoState.open()
+        demoState.update(.init(windows: targets, apps: apps, allocated: book.allocated.union(heads.allocated), history: history)); demoState.open()
         if let i = args.firstIndex(of: "--prefix"), args.indices.contains(i+1) { _ = demoState.handle(.prefix(args[i+1])) }
         if let i = args.firstIndex(of: "--search"), args.indices.contains(i+1) {
             _ = demoState.handle(.beginSearch); _ = demoState.handle(.query(args[i+1]))

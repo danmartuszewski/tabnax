@@ -81,10 +81,10 @@ private func window(_ app: String, _ address: String, process: UUID = UUID(), fo
     #expect(fold.handle(.lateral(-1)) == .changed); #expect(fold.prefix.isEmpty); #expect(fold.highlightedAction == .branch("o"))
     #expect(fold.handle(.lateral(-1)) == .none); #expect(fold.active)
 
-    var lattice = SelectionState(); lattice.configure(mode:.lattice); lattice.update(snapshot); lattice.open()
-    let first = lattice.highlightedAction
-    #expect(lattice.handle(.lateral(1)) == .changed); #expect(lattice.highlightedAction != first)
-    #expect(lattice.handle(.lateral(-1)) == .changed); #expect(lattice.highlightedAction == first)
+    var beacons = SelectionState(); beacons.configure(mode:.beacons); beacons.update(snapshot); beacons.open()
+    let first = beacons.highlightedAction
+    #expect(beacons.handle(.lateral(1)) == .changed); #expect(beacons.highlightedAction != first)
+    #expect(beacons.handle(.lateral(-1)) == .changed); #expect(beacons.highlightedAction == first)
 }
 
 @Test func elsewhereWindowsStaySelectable() {
@@ -92,4 +92,86 @@ private func window(_ app: String, _ address: String, process: UUID = UUID(), fo
     var state = SelectionState(); state.update(.init(windows:[far])); state.open()
     #expect(state.navigationItems.map(\.action) == [.target(far.id)])
     #expect(state.handle(.letter("j")) == .selected(far.id))
+}
+
+/// Three apps with interleaved windows, opened on C after B after A.
+private func interleaved() -> (CatalogueSnapshot, [Target]) {
+    let one = UUID(), two = UUID()
+    let a1 = window("One","j",process:one,fold:"oj"), b1 = window("Two","k",process:two,fold:"tk"), a2 = window("One","l",process:one,fold:"ol"), b2 = window("Two","pj",process:two,fold:"tj")
+    let apps = [Target(id:TargetID(process:one),app:"One",title:"One",address:"o",foldAddress:"o"),
+                Target(id:TargetID(process:two),app:"Two",title:"Two",address:"t",foldAddress:"t")]
+    var history = FocusHistory(); for t in [b2, a2, b1, a1] { history.observe(t.id) }
+    return (.init(windows:[a1,a2,b1,b2],apps:apps,history:history), [a1,b1,a2,b2])
+}
+
+@Test func recentShoreIsOneMostRecentlyUsedListLikeTheSystemSwitcher() {
+    let (snapshot, byUse) = interleaved()
+    var state = SelectionState(); state.configure(ordering:.recent); state.update(snapshot); state.open()
+    #expect(state.displayTargets.map(\.id) == byUse.map(\.id))
+    // Each further press goes one window further back in time.
+    for target in byUse.dropFirst() {
+        #expect(state.highlightedAction == .target(target.id)); _ = state.handle(.next)
+    }
+    #expect(state.highlightedAction == .target(byUse[0].id))
+}
+
+@Test func appsWithListedWindowsHaveNoRowOfTheirOwnButKeepTheirLetter() {
+    var (snapshot, _) = interleaved()
+    let idle = Target(id:TargetID(process:UUID()),app:"Idle",title:"Idle",address:"i")
+    snapshot.apps.append(idle)
+    for mode in [DisplayMode.shore, .beacons] {
+        var state = SelectionState(); state.configure(mode:mode); state.update(snapshot); state.open()
+        #expect(state.displayTargets.filter { $0.id.window == nil }.map(\.id) == [idle.id])
+        _ = state.handle(.beginSearch); _ = state.handle(.query("one"))
+        #expect(state.displayMatches.count == 2 && state.displayMatches.allSatisfy { $0.id.window != nil })
+        state.open(); #expect(state.handle(.letter("o")) == .selected(snapshot.apps[0].id))
+    }
+}
+
+@Test func leavingSearchOrAPrefixReturnsToTheOpeningHighlight() {
+    let (snapshot, _) = interleaved()
+    for mode in DisplayMode.allCases {
+        var state = SelectionState(); state.configure(mode:mode); state.update(snapshot); state.open()
+        let opening = state.highlightedAction
+        _ = state.handle(.beginSearch)
+        #expect(state.highlightedAction == .target(snapshot.history.previous!), "\(mode)")
+        _ = state.handle(.query("one")); _ = state.handle(.query(""))
+        #expect(state.highlightedAction == .target(snapshot.history.previous!), "\(mode)")
+        _ = state.handle(.escape)
+        #expect(state.active && state.highlightedAction == opening, "\(mode)")
+    }
+    var shore = SelectionState(); shore.update(snapshot); shore.open(); let opening = shore.highlightedAction
+    for key in [SelectionKey.escape, .backspace] {
+        #expect(shore.handle(.letter("p")) == .changed); #expect(shore.highlightedAction != opening)
+        _ = shore.handle(key); #expect(shore.prefix.isEmpty && shore.highlightedAction == opening)
+    }
+    // Fold goes back to the app it was showing, whichever way it is left.
+    var fold = SelectionState(); fold.configure(mode:.fold); fold.update(snapshot); fold.open()
+    for key in [SelectionKey.escape, .backspace, .lateral(-1)] {
+        _ = fold.handle(.prefix("o")); _ = fold.handle(key)
+        #expect(fold.highlightedAction == .branch("o"))
+    }
+}
+
+@Test func heldArrowsKeepMovingExceptThroughFoldLevels() {
+    let (snapshot, _) = interleaved()
+    var beacons = SelectionState(); beacons.configure(mode:.beacons); beacons.update(snapshot); beacons.open()
+    #expect(beacons.handle(.lateral(1), repeated:true) == .changed)
+    var fold = SelectionState(); fold.configure(mode:.fold); fold.update(snapshot); fold.open()
+    #expect(fold.handle(.lateral(1), repeated:true) == .none); #expect(fold.prefix.isEmpty)
+}
+
+@Test func windowsGetTheShortLettersThatAppsWithoutARowWouldHaveTaken() {
+    let apps = (0..<5).map { Target(id:TargetID(process:UUID()),app:"App \($0)",title:"App \($0)") }
+    var windows = apps.map { Target(id:TargetID(process:$0.id.process,window:UUID()),app:$0.app,title:"Doc") }
+    var session = LabelSession()
+    let first = session.map(.init(windows:windows,apps:apps))
+    #expect(first.apps.allSatisfy { $0.address.isEmpty })
+    windows += apps.map { Target(id:TargetID(process:$0.id.process,window:UUID()),app:$0.app,title:"Later") }
+    let second = session.map(.init(windows:windows,apps:apps))
+    #expect(second.windows.allSatisfy { $0.address.count == 1 })
+    #expect(second.windows.prefix(5).map(\.address) == first.windows.map(\.address))
+    // Once its last window closes, the app itself becomes a destination and gets a letter.
+    let closed = session.map(.init(windows:Array(windows.dropFirst().filter { $0.id.process != apps[0].id.process }),apps:apps))
+    #expect(!closed.apps[0].address.isEmpty)
 }

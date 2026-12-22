@@ -204,11 +204,11 @@ import TabnaxCore
             if catalogue.snapshot.history.current == catalogueID(0) { break }
             try? await Task.sleep(for: .milliseconds(30))
         }
-        results.append(["name": "Relay observes focus performed outside its router", "passed": catalogueID(0) != nil && catalogue.snapshot.history.current == catalogueID(0) && catalogue.snapshot.history.previous == catalogueID(1)])
+        results.append(["name": "Catalogue observes focus performed outside its router", "passed": catalogueID(0) != nil && catalogue.snapshot.history.current == catalogueID(0) && catalogue.snapshot.history.previous == catalogueID(1)])
         for mode in DisplayMode.allCases { catalogue.setMode(mode) }
         catalogue.refresh()
         try? await Task.sleep(for: .milliseconds(250))
-        results.append(["name": "All six mode changes preserve flat and Fold addresses", "passed": catalogue.snapshot.windows.count == 3 && catalogue.snapshot.windows.allSatisfy { before[$0.id] == $0.address && foldBefore[$0.id] == $0.foldAddress }])
+        results.append(["name": "Every mode change preserve flat and Fold addresses", "passed": catalogue.snapshot.windows.count == 3 && catalogue.snapshot.windows.allSatisfy { before[$0.id] == $0.address && foldBefore[$0.id] == $0.foldAddress }])
         if let window = identified["fixture-0"] {
             let closed: Bool = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async {

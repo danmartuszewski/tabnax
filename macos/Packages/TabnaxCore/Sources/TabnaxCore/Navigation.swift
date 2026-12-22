@@ -31,14 +31,13 @@ public struct SwitcherActionItem: Equatable, Sendable {
 }
 
 public extension SelectionState {
-    /// Actions use the actual highlight, including pointer/search selection. An overflow
-    /// cell is ambiguous; only Fold's app branches identify a single application.
+    /// Actions use the actual highlight, including pointer/search selection.
     var highlightedTarget: Target? {
         guard active, let highlightedAction else { return nil }
         switch highlightedAction {
         case .target(let id): return targets.first { $0.id == id }
         case .branch(let code):
-            return mode == .fold ? snapshot.apps.first { $0.foldAddress == code } : nil
+            return snapshot.apps.first { $0.foldAddress == code }
         }
     }
     func actionTarget(for action: SwitcherAction) -> TargetID? { actionTarget(for: action, highlighted: highlightedTarget) }
@@ -103,14 +102,6 @@ public extension SelectionState {
             let owners = Set(matches.lazy.filter(\.available).map(\.groupOwner))
             return foldFamilies.filter { app in app.isRunning && owners.contains(app.id.process) }.map { .init(.branch($0.foldAddress)) }
         }
-        if mode == .lattice {
-            let cells = latticeCells.compactMap { cell -> NavigationItem? in
-                if let t = cell.target, t.available, t.isRunning { return .init(.target(t.id)) }
-                return cell.descendants.contains(where: { $0.available && $0.isRunning }) ? .init(.branch(cell.address)) : nil
-            }
-            // Unaddressed targets remain reachable after short-label exhaustion.
-            return cells + appGroupedOrder(matches).filter { $0.address.isEmpty && $0.available && $0.isRunning }.map { .init(.target($0.id)) }
-        }
         return displayMatches.filter(\.available).map { .init(.target($0.id)) }
     }
     /// Keeps each app's targets together: groups in first-seen order, or by `rank` when given.
@@ -137,10 +128,6 @@ public extension SelectionState {
         // behind another app. Keep the group order from the unfiltered catalogue.
         let rank = ownerRanks.isEmpty ? Dictionary(targets.enumerated().map { ($1.groupOwner, $0) }, uniquingKeysWith: { first, _ in first }) : ownerRanks
         return Self.groupedByOwner(matches, rank: rank)
-    }
-    internal func relayOrder(_ targets: [Target]) -> [Target] {
-        let first = [focusHistory.current,focusHistory.previous].compactMap { id in targets.first { $0.id == id } }
-        let ids = Set(first.map(\.id)); return first + targets.filter { !ids.contains($0.id) }
     }
     var highlightedAction: NavigationAction? {
         if let pointerFocus { return pointerFocus }

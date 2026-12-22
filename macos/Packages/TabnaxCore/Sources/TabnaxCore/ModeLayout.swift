@@ -4,8 +4,8 @@ import CoreGraphics
 /// Shared by the live panel and the scaled desktop in Position settings.
 public enum SwitcherGeometry {
     public static func size(mode: DisplayMode, count: Int, rowStride: CGFloat = 60) -> CGSize {
-        let width: CGFloat = [.shore:410,.beacons:750,.canopy:1080,.lattice:1080,.fold:820,.relay:830][mode]!
-        let height: CGFloat = [.shore:CGFloat(min(12,max(1,count)))*rowStride+196,.beacons:336,.canopy:616,.lattice:506,.fold:636,.relay:646][mode]!
+        let width: CGFloat = [.shore:410,.beacons:750,.canopy:1080,.fold:820][mode]!
+        let height: CGFloat = [.shore:CGFloat(min(12,max(1,count)))*rowStride+196,.beacons:336,.canopy:616,.fold:636][mode]!
         return CGSize(width:width,height:height)
     }
     public static func previewFrame(placement: Placement, mode: DisplayMode, count: Int, screen: CGRect, visible: CGRect, canvas: CGSize) -> CGRect {

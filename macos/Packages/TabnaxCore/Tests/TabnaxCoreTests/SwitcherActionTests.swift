@@ -31,7 +31,7 @@ import Testing
     #expect(state.actionTarget(for: .quitApplication) == nil)
 }
 
-@Test func actionsRejectClosedUnavailableAndAmbiguousTargets() {
+@Test func actionsRejectClosedAndUnavailableTargets() {
     let id = TargetID(process: UUID())
     var state = SelectionState()
     state.update(.init(apps: [Target(id: id, app: "Closed", title: "Closed", address: "j", isRunning: false)])); state.open()
@@ -41,10 +41,7 @@ import Testing
     #expect(state.actionTarget(for: .quitApplication) == nil)
     let first = Target(id: TargetID(process: UUID(), window: UUID()), app: "A", title: "A", address: "pj")
     let second = Target(id: TargetID(process: UUID(), window: UUID()), app: "B", title: "B", address: "pk")
-    state.configure(mode: .lattice); state.update(.init(windows: [first, second])); state.open()
-    #expect(state.highlightedAction == .branch("p"))
-    #expect(state.actionTarget(for: .quitApplication) == nil)
-    #expect(state.actionTarget(for: .restoreWindow) == nil)
+    state.update(.init(windows: [first, second])); state.open()
     _ = state.handle(.prefix("p"))
     #expect(state.actionTarget(for: .quitApplication) == TargetID(process: first.id.process))
     state.cancel()
@@ -121,8 +118,11 @@ import Testing
         #expect(state.snapshot.windows.first?.address == "j")
         _ = state.handle(.escape)
         if mode == .fold { _ = state.handle(.highlight(.branch("a"))) }
-        else if mode != .canopy { _ = state.handle(.highlight(.target(appID))) }
-        else { continue }
+        else if mode != .canopy {
+            // An app row exists only while the app has nothing of its own listed.
+            state.update(.init(apps: [app])); state.open()
+            #expect(state.highlightedAction == .target(appID))
+        } else { continue }
         for action in operations { #expect(state.actionTarget(for: action) == nil) }
         #expect(state.actionMenuItems.first?.disabledReason == "Highlight an individual window")
     }

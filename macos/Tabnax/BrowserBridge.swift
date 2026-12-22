@@ -35,7 +35,12 @@ final class BrowserBridge: @unchecked Sendable {
         let safari = Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/TabnaxSafari.appex/Contents/MacOS/TabnaxSafari").path
         Thread.detachNewThread { [self] in
             while true {
-                let fd = accept(listener,nil,nil); guard fd >= 0 else { break }
+                let fd = accept(listener,nil,nil)
+                guard fd >= 0 else {
+                    // An interrupted or abandoned connection must not end browser support for good.
+                    if errno == EINTR || errno == ECONNABORTED { continue }
+                    break
+                }
                 var uid:uid_t = 0, gid:gid_t = 0
                 guard getpeereid(fd,&uid,&gid) == 0,uid == getuid(),peers.withValue({ $0.count < 8 }) else { Darwin.close(fd); continue }
                 var pid:pid_t = 0, length = socklen_t(MemoryLayout<pid_t>.size)

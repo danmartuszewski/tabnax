@@ -39,20 +39,10 @@
       "Think app. Find your window.",
       "A column for each app, with its windows and tabs underneath. Type the full address; single-destination apps need just one letter.",
     ],
-    lattice: [
-      "04",
-      "A place your fingers remember.",
-      "Stable addresses in a spatial grid. Your destinations keep their places while you move between them.",
-    ],
     fold: [
-      "05",
+      "04",
       "One app. A little unfolding.",
       "Choose an app to unfold its windows and tabs, then type a child letter. Single-destination apps open directly.",
-    ],
-    relay: [
-      "06",
-      "Back and forth. Without the friction.",
-      "Your current and previous windows, side by side. Enter takes you back; a direct-address shelf keeps everything else close.",
     ],
   };
   const APPS = {
@@ -289,14 +279,6 @@
     const bank = targets.filter((target) => !plaques.includes(target));
     return `<div class="beacons-layout">${plaques.map((target) => `<div class="beacon-plaque" data-window="${target.id}">${row(target)}</div>`).join("")}<div class="beacons-bank"><div class="bank-label">MORE DESTINATIONS</div>${bank.map((target) => row(target)).join("")}</div></div>`;
   }
-  function renderRelay(targets) {
-    const current = TARGETS.find((target) => target.id === state.current);
-    const previous = TARGETS.find((target) => target.id === state.previous);
-    return `<div class="relay-pair"><div class="relay-current"><p class="relay-label">YOU ARE HERE</p>${row(current)}</div><span aria-hidden="true">⇄</span><div class="relay-previous"><p class="relay-label">RIGHT BACK TO IT</p>${row(previous)}<button type="button" class="return-button" data-return>Return to previous <kbd>Enter ↵</kbd></button></div></div><div class="relay-shelf">${targets
-      .filter((target) => ![current.id, previous.id].includes(target.id))
-      .map((target) => row(target))
-      .join("")}</div>`;
-  }
   function announce(message) {
     $("#demo-status").textContent = message;
   }
@@ -326,10 +308,7 @@
       content = `<div class="search-results">${targets.length ? targets.map((target) => row(target)).join("") : '<p class="empty-results">No destinations found.<br>Try an app name, like Safari.</p>'}</div>`;
     else if (state.mode === "fold") content = renderFold();
     else if (state.mode === "canopy") content = renderCanopy(targets);
-    else if (state.mode === "lattice")
-      content = `<div class="lattice-grid">${targets.map((target) => row(target)).join("")}</div>`;
     else if (state.mode === "beacons") content = renderBeacons(targets);
-    else if (state.mode === "relay") content = renderRelay(targets);
     else content = targets.map((target) => row(target)).join("");
 
     const searchHeader = state.search
@@ -641,8 +620,7 @@
       } else moveHighlight(event.key === "ArrowRight" ? 1 : -1);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (state.mode === "relay" && !state.search) selectTarget(state.previous);
-      else chooseHighlight();
+      chooseHighlight();
     } else if (/^[a-z]$/i.test(event.key) && !input) {
       event.preventDefault();
       typeAddress(event.key.toUpperCase());
@@ -653,7 +631,6 @@
     if (!button) return;
     if (button.dataset.target) selectTarget(button.dataset.target);
     else if (button.dataset.family) chooseFamily(button.dataset.family);
-    else if (button.hasAttribute("data-return")) selectTarget(state.previous);
     else if (button.hasAttribute("data-search"))
       state.search ? back() : startSearch();
     else if (button.hasAttribute("data-back")) back();

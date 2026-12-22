@@ -23,9 +23,7 @@ async (page) => {
     "shore",
     "beacons",
     "canopy",
-    "lattice",
     "fold",
-    "relay",
   ]) {
     await mode(name);
     check(await page.locator("#switcher").isVisible(), name + " opens");
@@ -111,20 +109,6 @@ async (page) => {
   check(
     (await status()).includes("Designing for macOS"),
     "Fold mouse branch and tab",
-  );
-  await mode("relay");
-  await page.keyboard.press("j");
-  await open();
-  await page.keyboard.press("Enter");
-  check(
-    (await status()).includes("Tabnax · Keyboard guide"),
-    "Relay returns to previous window",
-  );
-  await open();
-  await page.keyboard.press("Enter");
-  check(
-    (await status()).includes("InputRouter.swift"),
-    "Relay back and forth updates history",
   );
   await mode("shore");
   const keyBefore = await page
@@ -246,9 +230,7 @@ async (page) => {
       "shore",
       "beacons",
       "canopy",
-      "lattice",
       "fold",
-      "relay",
     ]) {
       await mode(name);
       const bounds = await page.evaluate(() => {

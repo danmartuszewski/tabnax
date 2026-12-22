@@ -12,7 +12,7 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 
 [![Tabnax demo: press Command–Tab, type a letter, and the window comes forward; search finds tabs by URL; pinned letters launch closed apps](website/assets/tabnax-demo.gif)](website/assets/tabnax-demo.mp4)
 
-▶ **[Watch the full walkthrough](website/assets/tabnax-demo.mp4)** (1 min): switching, search, launching, restoring minimized windows, the six layouts and themes. The walkthrough is recorded from the website's interactive demo and ends with the native app.
+▶ **[Watch the full walkthrough](website/assets/tabnax-demo.mp4)** (1 min): switching, search, launching, restoring minimized windows, the layouts and themes. The walkthrough is recorded from the website's interactive demo and ends with the native app.
 
 ![Tabnax’s native Canopy layout with sample windows, browser tabs, and app shortcuts](website/assets/native/mode-canopy.png)
 
@@ -21,7 +21,7 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 - **Go straight to a destination.** Stable, prefix-free addresses select on the final keypress. Choose ergonomic letter sets, initials, or pairs; use search when you need it.
 - **Bring windows, tabs, and apps together.** Search titles and browser context, activate apps, restore minimized windows, and request normal app quitting.
 - **Keep your app shortcuts.** Assign persistent app letters and optionally launch assigned apps when they are closed.
-- **Choose one of six layouts.** Switch between compact lists, window plaques, app columns, a spatial grid, app families, and a current/previous-window view.
+- **Choose one of four layouts.** Switch between a compact recent-first list, window plaques, app columns, and app families.
 - **Make it fit your Mac.** Configure the activation shortcut, press/hold behavior, optional mouse selection, display, and per-layout placement.
 - **Make it yours.** Six themes, System/Light/Dark appearance, larger labels, stronger outlines, and native glass with accessibility fallbacks.
 - **See changes before applying them.** Six settings panes share the actual native preview renderer, with explicit letter drafts, scoped resets, and Undo.
@@ -32,13 +32,11 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 | **[Shore](website/assets/native/mode-shore.png)** | A compact list with a direct address for each destination. |
 | **[Beacons](website/assets/native/mode-beacons.png)** | Letters beside visible windows, with a fallback bank for other targets. |
 | **[Canopy](website/assets/native/mode-canopy.png)** | App columns containing their windows and tabs. |
-| **[Lattice](website/assets/native/mode-lattice.png)** | An address grid with stable slots and explicit overflow. |
 | **[Fold](website/assets/native/mode-fold.png)** | Choose an app prefix, then a child window or tab. |
-| **[Relay](website/assets/native/mode-relay.png)** | Return to the previous observed window, with other destinations on a shelf. |
 
 ![Tabnax’s native Appearance settings with a live preview](website/assets/native/appearance-light.png)
 
-The images show app-owned native views with sample data. The website provides a separate interactive simulation of all six layouts.
+The images show app-owned native views with sample data. The website provides a separate interactive simulation of all four layouts.
 
 ## Install
 

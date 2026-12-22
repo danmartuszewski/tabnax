@@ -8,17 +8,25 @@ public struct TargetID: Hashable, Sendable, Codable {
     public init(process: UUID, window: UUID? = nil) { self.process = process; self.window = window }
 }
 public enum DisplayMode: String, Sendable, CaseIterable, Codable {
-    case shore, beacons, canopy, lattice, fold, relay
+    case shore, beacons, canopy, fold
     public var title: String { rawValue.capitalized }
-    public var usesGeometry: Bool { self == .beacons || self == .relay }
+    public var usesGeometry: Bool { self == .beacons }
+    /// Reads a saved layout name, carrying retired layouts over to their closest replacement:
+    /// Lattice grouped by app like Canopy, and Relay was a list led by the previous window,
+    /// which every layout now highlights on opening.
+    public init?(saved: String) {
+        switch saved {
+        case "lattice": self = .canopy
+        case "relay": self = .shore
+        default: self.init(rawValue: saved)
+        }
+    }
     public var explanation: String {
         switch self {
         case .shore: "A compact list of windows, tabs and apps."
         case .beacons: "Letters beside visible windows, with everything else in a list."
         case .canopy: "Windows and tabs grouped into app columns."
-        case .lattice: "A grid with windows and tabs grouped by app."
         case .fold: "Choose an app, then a window. Apps with just one window select directly."
-        case .relay: "Press Enter to return to your previous window, or type a letter to choose another."
         }
     }
 }
@@ -228,11 +236,10 @@ public struct SelectionState: Equatable, Sendable {
     public init() {}
     public private(set) var ordering: TraversalOrder = .stable { didSet { derived = .init() } }
     public private(set) var openingHistory = FocusHistory() { didSet { derived = .init() } }
-    /// Return, preview and group selection share the history captured on opening.
+    /// Preview and group selection share the history captured on opening.
     public var focusHistory: FocusHistory { active ? openingHistory : snapshot.history }
     private var targetRanks: [TargetID: Int] = [:]
     internal var ownerRanks: [UUID: Int] = [:] { didSet { derived = .init() } }
-    internal var cellRanks: [String: Int] = [:] { didSet { derived = .init() } }
     /// Memoized presentation/navigation lists. Every stored input they read resets it on
     /// write (cursor and pointer focus are not inputs), so a copy that diverges gets a fresh
     /// memo and never reads another state's results; identical copies may share one.
@@ -255,22 +262,6 @@ public struct SelectionState: Equatable, Sendable {
         let owners = ordering == .stable ? (mode == .fold ? snapshot.apps : targets)
             : targets.filter { $0.id.window != nil || !childOwners.contains($0.groupOwner) }
         ownerRanks = Dictionary(owners.enumerated().map { ($1.groupOwner, $0) }, uniquingKeysWith: { first, _ in first })
-        // Freeze every address branch, including shared overflow branches. Removing a
-        // child later cannot move a branch ahead of a different app or address.
-        let grouped = appGroupedOrder(targets)
-        let ranks = Dictionary(uniqueKeysWithValues: grouped.enumerated().map { ($1.id, $0) })
-        cellRanks = [:]
-        var branchOwners: [String: UUID] = [:], shared = Set<String>()
-        for target in targets where target.isRunning && !target.address.isEmpty {
-            for depth in 1...target.address.count {
-                let code = String(target.address.prefix(depth))
-                if let owner = branchOwners[code], owner != target.groupOwner { shared.insert(code) }
-                else { branchOwners[code] = target.groupOwner }
-                cellRanks[code] = min(cellRanks[code] ?? .max, ranks[target.id] ?? .max)
-            }
-        }
-        for code in shared { cellRanks[code] = Int.max }
-
     }
     /// Fold and Canopy nest tabs under their owning app, so apps stay containers rather
     /// than addressable leaves there; every other mode is one flat, mixed pool.
@@ -291,27 +282,33 @@ public struct SelectionState: Equatable, Sendable {
         }
         return targets.filter { $0.address.hasPrefix(prefix) }
     }
-    /// A closed assigned app stays a real, addressable target — its letter still opens it —
-    /// but it has no window of its own, so the switcher never draws a tile for it until it
-    /// actually runs. These are what a presenter should draw in place of `targets`/`matches`.
-    public var displayTargets: [Target] { memoized(\.displayTargets) { computeDisplayTargets() } }
-    private func computeDisplayTargets() -> [Target] {
-        let visible = targets.filter(\.isRunning)
-        if mode == .relay && ordering == .stable { return relayOrder(visible) }
-        return [.shore, .lattice, .canopy].contains(mode) ? appGroupedOrder(visible) : visible
-    }
+    /// What a presenter draws, in place of `targets`/`matches`: one row per destination.
+    /// A closed assigned app, and an app whose windows or tabs are already listed, stay
+    /// addressable (their letters still work) without taking up a row.
+    public var displayTargets: [Target] { memoized(\.displayTargets) { arranged(drawn(targets)) } }
     public var displayMatches: [Target] { memoized(\.displayMatches) { computeDisplayMatches() } }
     private func computeDisplayMatches() -> [Target] {
-        let visible = matches.filter(\.isRunning)
-        if query != nil {
-            if hasSearchTerms { return [.shore, .canopy, .lattice, .fold].contains(mode) ? Self.groupedByOwner(visible) : visible }
-            if mode == .fold {
-                return Self.groupedByOwner(visible, rank: ownerRanks)
-            }
-            if [.shore, .canopy, .lattice].contains(mode) { return appGroupedOrder(visible) }
+        let visible = drawn(matches)
+        // Ranked results keep their score order; grouped layouts only gather each app's together.
+        if hasSearchTerms { return groupsByApp ? Self.groupedByOwner(visible) : visible }
+        if query != nil, mode == .fold { return Self.groupedByOwner(visible, rank: ownerRanks) }
+        return arranged(visible)
+    }
+    private func drawn(_ candidates: [Target]) -> [Target] {
+        let listed = Set(targets.lazy.filter { $0.id.window != nil }.map(\.groupOwner))
+        return candidates.filter { $0.isRunning && ($0.id.window != nil || !listed.contains($0.groupOwner)) }
+    }
+    /// Shore under the recency order is a plain most-recently-used list. Regrouping it by app
+    /// would put rows between the current window and the one used just before it.
+    private var groupsByApp: Bool {
+        switch mode {
+        case .canopy, .fold: true
+        case .shore: ordering != .recent
+        case .beacons: false
         }
-        if query == nil, mode == .relay && ordering == .stable { return relayOrder(visible) }
-        return [.shore, .lattice, .canopy].contains(mode) ? appGroupedOrder(visible) : visible
+    }
+    private func arranged(_ visible: [Target]) -> [Target] {
+        groupsByApp && mode != .fold ? appGroupedOrder(visible) : visible
     }
     public private(set) var searchMemory: SearchMemory?
     private var searchMatches: [Target] = [] { didSet { derived = .init() } }
@@ -327,17 +324,16 @@ public struct SelectionState: Equatable, Sendable {
         queryHasTerms = !terms.isEmpty
         guard !terms.isEmpty else { searchMatches = targets; return }
         // Stable ties follow catalogue group order in grouped layouts.
-        let base = [.shore, .canopy, .lattice, .fold].contains(mode) ? appGroupedOrder(targets) : targets
+        let base = groupsByApp ? appGroupedOrder(targets) : targets
         let bonuses = searchMemory?.bonuses(query: query, targets: base) ?? [:]
         searchMatches = base.enumerated().compactMap { index, target -> (Int, Int, Target)? in
             guard let score = target.searchScore(terms) else { return nil }
             return (score + (bonuses[target.id] ?? 0), index, target)
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map { $0.2 }
     }
-    public var returnTarget: Target? { targets.first { $0.id == focusHistory.previous && $0.available } }
     private var navigationCount: Int { navigationItems.count }
     public mutating func configure(mode: DisplayMode) {
-        self.mode = mode; ownerRanks = [:]; cellRanks = [:]; targets = Self.leaves(snapshot, mode: mode)
+        self.mode = mode; ownerRanks = [:]; targets = Self.leaves(snapshot, mode: mode)
         pointerFocus = nil; prefix = ""; cursor = 0; query = nil
         if active { captureOrder() }
     }
@@ -371,20 +367,30 @@ public struct SelectionState: Equatable, Sendable {
     @discardableResult public mutating func open() -> Bool {
         session &+= 1; pointerFocus = nil; prefix = ""; cursor = 0; query = nil
         openingHistory = snapshot.history; captureOrder(); active = true
+        guard let index = openingIndex else { return false }
+        cursor = index; return true
+    }
+    /// Where the highlight starts, and where it returns after leaving search or a prefix.
+    private var openingIndex: Int? {
         let items = navigationItems
         for id in focusHistory.recent {
             guard let target = targets.first(where: { $0.id == id && $0.available }) else { continue }
             let index = items.firstIndex { item in
                 switch item.action {
                 case .target(let candidate): return candidate == id
-                case .branch(let code):
-                    if mode == .fold { return snapshot.apps.contains { $0.foldAddress == code && $0.id.process == target.groupOwner } }
-                    return target.address.hasPrefix(code)
+                case .branch(let code): return snapshot.apps.contains { $0.foldAddress == code && $0.id.process == target.groupOwner }
                 }
             }
-            if let index { cursor = index; return true }
+            if let index { return index }
         }
-        return false
+        return nil
+    }
+    /// Drops the typed prefix. Fold goes back to the app it was showing; other layouts go back
+    /// to the opening highlight.
+    private mutating func leavePrefix() {
+        let family = mode == .fold ? foldFamily : nil
+        prefix = ""
+        cursor = family.flatMap { app in navigationItems.firstIndex { $0.action == .branch(app.foldAddress) } } ?? openingIndex ?? 0
     }
     public mutating func cancel() { pointerFocus = nil; active = false; prefix = ""; cursor = 0; query = nil }
     public mutating func select(_ id: TargetID) -> SelectionEffect {
@@ -403,16 +409,14 @@ public struct SelectionState: Equatable, Sendable {
         switch action {
         case .target(let id): return select(id)
         case .branch(let code):
-            // Fold lists an app's windows by owner; Lattice lists a cell's by address.
-            let family = mode == .fold ? snapshot.apps.first { $0.foldAddress == code } : nil
-            let members = family.map { app in targets.filter { $0.groupOwner == app.id.process } } ?? targets.filter { $0.address.hasPrefix(code) }
-            let usable = members.filter(\.available)
+            guard let app = snapshot.apps.first(where: { $0.foldAddress == code }) else { return .none }
+            let usable = targets.filter { $0.groupOwner == app.id.process && $0.available }
             let recent = focusHistory.recent.lazy.compactMap { id in usable.first { $0.id == id } }.first
             return (recent ?? usable.first).map { select($0.id) } ?? .none
         }
     }
     /// Arrow keys across the layout: Fold steps into and out of an app, Canopy moves between
-    /// app columns, and the grid-like modes read left to right. A plain list ignores them.
+    /// app columns, and Beacons steps through its plaques. A plain list ignores them.
     private mutating func moveLateral(_ direction: Int) -> SelectionEffect {
         guard query == nil, direction != 0 else { return .none }
         switch mode {
@@ -422,10 +426,8 @@ public struct SelectionState: Equatable, Sendable {
                 guard case .branch(let code)? = highlightedAction else { return .none }
                 pointerFocus = nil; prefix = code; cursor = 0; return .changed
             }
-            guard let family = foldFamily else { return .none }
-            pointerFocus = nil; prefix = ""
-            cursor = navigationItems.firstIndex { $0.action == .branch(family.foldAddress) } ?? 0
-            return .changed
+            guard foldFamily != nil else { return .none }
+            pointerFocus = nil; leavePrefix(); return .changed
         case .canopy:
             let sizes = navigationGroupSizes
             var start = 0, group = 0
@@ -436,7 +438,7 @@ public struct SelectionState: Equatable, Sendable {
             let offset = cursor - start
             cursor = sizes[..<destination].reduce(0, +) + min(offset, sizes[destination] - 1)
             pointerFocus = nil; return .changed
-        case .beacons, .lattice, .relay:
+        case .beacons:
             let count = navigationItems.count
             guard count > 0 else { return .none }
             pointerFocus = nil; cursor = (cursor + (direction > 0 ? 1 : count - 1)) % count; return .changed
@@ -444,10 +446,13 @@ public struct SelectionState: Equatable, Sendable {
     }
     public mutating func handle(_ key: SelectionKey, repeated: Bool = false) -> SelectionEffect {
         guard active else { return .none }
-        // Held keys autorepeat; only cycling should act on that, so every other
+        // Held keys autorepeat; only movement should act on that, so every other
         // action stays a single shot even while its key is held down.
+        if case .lateral(let direction) = key {
+            // Fold's Left and Right enter and leave an app, which is not movement along a list.
+            return repeated && mode == .fold ? .none : moveLateral(direction)
+        }
         if repeated, key != .next, key != .previous { return .none }
-        if case .lateral(let direction) = key { return moveLateral(direction) }
         // Captured before the highlight is cleared below: Fold's left list keeps an app
         // highlighted (by cursor or hover) without committing it to `prefix`, so a typed
         // letter should first be tried as that app's second keystroke — the head is
@@ -472,8 +477,8 @@ public struct SelectionState: Equatable, Sendable {
         case .lateral: return .none // Handled above.
         case .navigate(let steps): cursor = max(0,min(max(0,navigationCount-1),cursor+steps)); return .changed
         case .dismiss: cancel(); return .cancelled
-        case .beginSearch: query = ""; prefix = ""; cursor = 0; refreshSearch(); return .changed
-        case .query(let value): guard query != nil else { return .none }; queryRevision &+= 1; query = String(value.prefix(1024)); cursor = 0; refreshSearch(); return .changed
+        case .beginSearch: query = ""; prefix = ""; refreshSearch(); cursor = openingIndex ?? 0; return .changed
+        case .query(let value): guard query != nil else { return .none }; queryRevision &+= 1; query = String(value.prefix(1024)); refreshSearch(); cursor = hasSearchTerms ? 0 : openingIndex ?? 0; return .changed
         case .prefix(let value):
             if mode == .fold, query == nil,
                let exact = targets.first(where: { $0.address == value && $0.available }) {
@@ -482,14 +487,16 @@ public struct SelectionState: Equatable, Sendable {
             guard query == nil, targets.contains(where: { $0.address.hasPrefix(value) && $0.address != value }) else { return .none }
             prefix = value; cursor = 0; return .changed
         case .escape:
-            if query != nil { query = nil; prefix = ""; cursor = 0; return .changed }
-            if !prefix.isEmpty { prefix = ""; cursor = 0; return .changed }
+            if query != nil { query = nil; prefix = ""; refreshSearch(); cursor = openingIndex ?? 0; return .changed }
+            if !prefix.isEmpty { leavePrefix(); return .changed }
             cancel(); return .cancelled
-        case .backspace: if !prefix.isEmpty { prefix.removeLast(); cursor = 0 }; return .changed
+        case .backspace:
+            if prefix.count > 1, mode != .fold || prefix != foldFamily?.foldAddress { prefix.removeLast(); cursor = 0 }
+            else if !prefix.isEmpty { leavePrefix() }
+            return .changed
         case .next: let count = navigationCount; if count > 0 { cursor = (cursor + 1) % count }; return .changed
         case .previous: let count = navigationCount; if count > 0 { cursor = (cursor + count - 1) % count }; return .changed
         case .enter:
-            if mode == .relay && query == nil { return returnTarget.map { select($0.id) } ?? .none }
             guard let action = highlightedAction else { return .none }
             switch action { case .target(let id): return select(id); case .branch(let code): pointerFocus = nil; prefix = code; cursor = 0; return .changed }
         case .letter(let letter):
@@ -540,12 +547,6 @@ public struct FocusHistory: Equatable, Sendable {
     }
 }
 
-public struct AddressCell: Equatable, Sendable {
-    public let address: String
-    public let target: Target?
-    public let descendants: [Target]
-    public let held: Bool
-}
 public extension SelectionState {
     var foldFamilies: [Target] {
         // Hoisted so targets/foldFamily (each an O(n) scan) aren't rebuilt on every app in the filter.
@@ -554,48 +555,6 @@ public extension SelectionState {
             .sorted { (ownerRanks[$0.element.id.process] ?? .max, $0.offset) < (ownerRanks[$1.element.id.process] ?? .max, $1.offset) }.map(\.element)
     }
     var foldFamily: Target? { snapshot.apps.first { !$0.foldAddress.isEmpty && prefix.hasPrefix($0.foldAddress) } }
-    var latticeCells: [AddressCell] {
-        let allocations = snapshot.allocated
-        let extra = Set(allocations.compactMap(\.first)).subtracting(Set(snapshot.alphabet)).sorted()
-        // Hoisted so targets (an O(n) scan) isn't rebuilt once per alphabet letter.
-        // Closed assigned apps are actionable launcher targets too. Keep their cells
-        // so click, arrows and Enter agree with direct letter selection.
-        let currentTargets = targets
-        // Bucket by the letter after `prefix` in one pass instead of rescanning every
-        // target and allocation per cell. Addresses are ASCII, so this matches hasPrefix.
-        var children: [Character: [Target]] = [:], heldLetters = Set<Character>()
-        for target in currentTargets where target.address.hasPrefix(prefix) {
-            if let letter = target.address.dropFirst(prefix.count).first { children[letter, default: []].append(target) }
-        }
-        for code in allocations where code.hasPrefix(prefix) {
-            if let letter = code.dropFirst(prefix.count).first { heldLetters.insert(letter) }
-        }
-        let all = (Array(snapshot.alphabet) + extra).map { letter -> AddressCell in
-            let address = prefix + String(letter), members = children[letter] ?? []
-            return AddressCell(address: address, target: members.first { $0.address == address },
-                               descendants: members.filter { $0.address != address }, held: heldLetters.contains(letter))
-        }
-        // Trim trailing empty cells so a handful of live targets doesn't render a full
-        // alphabet grid of "Unassigned" placeholders. Keep held addresses and a small
-        // minimum, then arrange occupied cells by app without changing their addresses.
-        let minimumCells = 6
-        let lastLive = all.lastIndex { $0.target != nil || $0.held || !$0.descendants.isEmpty }
-        let needed = max(minimumCells, (lastLive.map { $0 + 1 }) ?? 0)
-        let cells = Array(all.prefix(min(needed, all.count)))
-        let ordered = appGroupedOrder(currentTargets)
-        let rank = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1.id, $0) })
-        func position(_ cell: AddressCell) -> Int {
-            if active { return cellRanks[cell.address] ?? .max }
-            if let target = cell.target, target.isRunning { return rank[target.id] ?? .max }
-            let live = cell.descendants.filter(\.isRunning)
-            // An overflow branch belonging to one app stays with that app. Shared
-            // branches and empty/held slots follow the app groups in alphabet order.
-            guard let first = live.first, live.allSatisfy({ $0.groupOwner == first.groupOwner }) else { return .max }
-            return live.compactMap { rank[$0.id] }.min() ?? .max
-        }
-        return cells.enumerated().map { (cell:$0.element, rank:position($0.element), index:$0.offset) }
-            .sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.cell)
-    }
 }
 
 /// Tracks complete key pairs across selection, cancellation, and autorepeat.

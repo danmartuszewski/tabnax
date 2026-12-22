@@ -78,7 +78,7 @@ private func appTarget(_ assignment: AppAssignment) -> Target {
     p.assignments = [shortcut("A","z")]
     #expect(throws: (any Error).self) { try p.validate(alphabet: "asdfgc") }
 }
-@Test func fixedLettersOutsideAlphabetWorkInEveryFlatModeAndLatticeNavigation() {
+@Test func fixedLettersOutsideAlphabetWorkInEveryFlatMode() {
     let fixed = shortcut("Chrome","c")
     var selection = SelectionPreferences(); selection.appShortcuts.enabled = true; selection.appShortcuts.assignments = [fixed]
     let target = appTarget(fixed)

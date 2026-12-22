@@ -13,8 +13,8 @@ public enum TraversalOrder: String, Codable, CaseIterable, Sendable {
     }
     public var explanation: String {
         switch self {
-        case .stable: "Keep the existing catalogue order. Relay keeps its current and previous window cards first."
-        case .recent: "Current window first, then observed recent windows. Windows without history, tabs and app rows keep their stable relative order afterward."
+        case .stable: "Keep the existing catalogue order, with each app's windows together."
+        case .recent: "Current window first, then the ones used before it, like Command–Tab. Canopy and Fold order their apps this way. Windows without history, tabs and app rows keep their stable relative order afterward."
         case .alphabetical: "Sort by app name, then window or tab title, using natural text order."
         case .state: "Ordinary windows first, then other Spaces, minimized windows, hidden apps and unavailable targets. Ties keep their stable order."
         }

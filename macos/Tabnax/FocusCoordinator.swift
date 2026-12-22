@@ -35,6 +35,18 @@ final class FocusCoordinator: @unchecked Sendable {
     var onOutcome: (@MainActor @Sendable (FocusOutcome) -> Void)?
     var onActionOutcome: (@MainActor @Sendable (SwitcherAction, TargetID, Bool, String) -> Void)?
     var onPreviewRaised: (@MainActor @Sendable (TargetID) -> Void)?
+    #if DEBUG
+    var onSelfAccessForTesting: (@Sendable () -> Void)?
+    #endif
+    /// Self-targeted AX calls synchronously enter our AppKit responders. Keep this
+    /// assertion at the actual access boundaries, including delayed repair paths.
+    private func assertTargetThread(_ target: FocusTarget) {
+        guard target.process.pid == getpid() else { return }
+        assert(Thread.isMainThread, "Self-targeted Accessibility must run on the main thread")
+        #if DEBUG
+        onSelfAccessForTesting?()
+        #endif
+    }
     /// A discovery may record focus only if it began and ended outside every preview
     /// or focus transition. A Boolean alone admits a late preview read after cancel.
     var observationToken: UInt64? {
@@ -93,7 +105,7 @@ final class FocusCoordinator: @unchecked Sendable {
     }
     #if DEBUG
     /// Model a dispatched preview activation without raising any real window.
-    func markPreviewActivationForTesting(_ pid: pid_t) { state.withValue { $0.previewActivationPIDs.insert(pid) } }
+    func markPreviewActivationForTesting(_ pid: pid_t) { _ = state.withValue { $0.previewActivationPIDs.insert(pid) } }
     #endif
     func configureCursorMovement(_ enabled: Bool) { state.withValue { $0.moveCursorToSelectedWindow = enabled } }
     func submit(_ id: TargetID, moveCursor: Bool = true) {
@@ -123,6 +135,7 @@ final class FocusCoordinator: @unchecked Sendable {
             actionFinished(action, id, false, "That app or window is no longer available."); return
         }
         let work: @Sendable () -> Void = { [self] in
+            assertTargetThread(target)
             guard state.withValue({ $0.registry[id] != nil }) else { return }
             // The PID alone is not an identity: macOS can reuse it after an app exits.
             guard let app = NSRunningApplication(processIdentifier: target.process.pid), !app.isTerminated,
@@ -162,6 +175,7 @@ final class FocusCoordinator: @unchecked Sendable {
         }
     }
     private func windowActionUnavailable(_ target: FocusTarget, id: TargetID) -> String? {
+        assertTargetThread(target)
         guard AXIsProcessTrusted() else { return "Accessibility is unavailable" }
         guard let known = target.window, known.id == id, known.available,
               state.withValue({ $0.registry[id]?.window.map { CFEqual($0.handle.element, known.handle.element) } == true }) else {
@@ -189,6 +203,7 @@ final class FocusCoordinator: @unchecked Sendable {
                 guard let target = captured[id], state.withValue({ $0.registry[id] != nil }) else {
                     item.disabledReason = "App is no longer running"; return item
                 }
+                assertTargetThread(target)
                 let pid = target.process.pid
                 if apps[pid] == nil { apps[pid] = .some(NSRunningApplication(processIdentifier: pid)) }
                 guard let app = apps[pid] ?? nil, !app.isTerminated,
@@ -246,6 +261,7 @@ final class FocusCoordinator: @unchecked Sendable {
         }
     }
     private func beginFocus(_ id: TargetID, generation: UInt64, target: FocusTarget) {
+        assertTargetThread(target)
         let started = ContinuousClock.now
         func valid() -> Bool { current(generation, id) && started.duration(to: .now) < .milliseconds(700) }
         guard valid(), AXIsProcessTrusted() else { finish(id, generation, false, "Accessibility is unavailable."); return }
@@ -311,6 +327,7 @@ final class FocusCoordinator: @unchecked Sendable {
         }
     }
     private func verifyFocus(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int) {
+        assertTargetThread(target)
         guard current(generation, id) else { return }
         guard started.duration(to: .now) < .milliseconds(900) else {
             finish(id, generation, false, "Focus was not confirmed. This app or Space may not support exact-window switching."); return

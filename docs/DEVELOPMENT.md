@@ -36,6 +36,6 @@ When changing an existing build’s signing identity, Xcode can retain an embedd
 
 Tests needing existing Accessibility trust may skip. UI automation uses the desktop and can be affected by foreground apps; run it in a controlled session. Builds do not grant permissions or enable login items. Fixture/render commands are in the [app README](../macos/README.md).
 
-For website changes, verify all six modes, search, direct selection, browser/app toggles, native image dialogs, build guide, keyboard focus, and narrow-screen layout. The browser simulation is separate from the native renderer.
+For website changes, verify all four modes, search, direct selection, browser/app toggles, native image dialogs, build guide, keyboard focus, and narrow-screen layout. The browser simulation is separate from the native renderer.
 
 CI uses an Apple silicon `macos-26` runner and Ubuntu for portable checks. [GitHub’s runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) documents these environments. No hosted CI run has occurred until the repository is pushed to GitHub.

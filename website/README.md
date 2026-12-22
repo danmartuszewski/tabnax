@@ -15,7 +15,7 @@ Then open [localhost:4173](http://127.0.0.1:4173/). No install, package manager,
 | `index.html` | Homepage sections, copy, semantic structure, dialogs and metadata. |
 | `guide.html` | Public-facing local build, first-run, browser connection and customization guide. |
 | `guide.css` | Build-guide typography and responsive layout. |
-| `styles.css` | Design tokens, desktop artwork, shared switcher styling, six layouts and responsive rules. |
+| `styles.css` | Design tokens, desktop artwork, shared switcher styling, four layouts and responsive rules. |
 | `app.js` | Sample destinations, demo input and selection, themes, native gallery and dialogs. |
 | `assets/tabnax-icon.png` | Copy of the native app icon. |
 | `assets/native/` | Curated copies of the latest native view exports. |
@@ -26,12 +26,12 @@ The layout controls and demo state are deliberately independent of the historica
 
 ## What the playground demonstrates
 
-- Shore's compact list, Beacons' visible-window plaques and fallback bank, Canopy's app columns, Lattice's address grid, Fold's app/child selection, and Relay's observed sample window pair.
+- Shore's compact list, Beacons' visible-window plaques and fallback bank, Canopy's app columns, and Fold's app/child selection.
 - Click or letter selection, grouped multi-letter addresses, arrow-key highlighting, Enter, slash search, Escape and Backspace.
-- Search by app, title and browser context, including empty results and ordinary Enter selection in Relay search.
+- Search by app, title and browser context, including empty results and ordinary Enter selection.
 - Stable sample addresses when browser tabs or app targets are hidden and restored.
 - Fixed app letters, simulated Figma launching, and minimized-window restoration through Option/Alt or an accessible button.
-- Six themes and light/dark appearances; native images for all six layouts; all six settings panes in light and dark.
+- Six themes and light/dark appearances; native images for all four layouts; all six settings panes in light and dark.
 
 This is a bounded browser simulation, not the native renderer. It does not discover or focus real windows, launch applications, quit applications, request permissions, reproduce global modifier capture, allocate new targets/overflow, or persist native settings. On phones Beacons plaques stack. Glass is a CSS approximation. These boundaries are explained in the page's FAQ.
 

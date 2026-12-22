@@ -50,6 +50,7 @@ final class InputRouter: @unchecked Sendable {
     private var optionWasDown = false
     private var restoredWhileHeld: (id: TargetID, highlight: NavigationAction?)?
     private var previewedDuringSession = false
+    private var quietSession: UInt64?
     private var actionPreviewSuspended = false
     /// Events captured before the first search frame are delivered to its native editor,
     /// never reconstructed as strings or reposted to another application.
@@ -211,7 +212,7 @@ final class InputRouter: @unchecked Sendable {
                 guard bridge.withValue({ $0.settings.searchActivation.enabled }) else { return }
                 activateSearch(source: "searchHotKey"); return
             }
-            if state.active { cancel() } else {
+            if state.active { cancel(restoring: true) } else {
                 let trace = recognizeActivation(source: "hotKey")
                 onCancel(); openSession(trace); publish()
             }
@@ -268,7 +269,13 @@ final class InputRouter: @unchecked Sendable {
     func hideForActivation() { perform { [self] in state.cancel(); publish() } }
     func dismiss() { perform { [self] in cancel() } }
     func stop() { bridge.withValue { $0.stopRequested = true }; perform { [self] in cancel(); CFRunLoopStop(CFRunLoopGetCurrent()) } }
-    private func cancel() { bridge.withValue { $0.menuSession = nil; $0.searchHandoffSession = nil; $0.searchFocusSession = nil; $0.searchEvents.removeAll() }; heldActivation = false; cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil; state.cancel(); onCancel(); publish() }
+    /// `restoring` is for the user closing the switcher; internal teardown must not move focus.
+    private func cancel(restoring: Bool = false) { bridge.withValue { $0.menuSession = nil; $0.searchHandoffSession = nil; $0.searchFocusSession = nil; $0.searchEvents.removeAll() }; heldActivation = false; cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil; state.cancel(); onCancel(); if restoring { restorePreviewedWindow() }; publish() }
+    /// Previewing raises real windows. Closing without choosing puts the one that was in front back.
+    private func restorePreviewedWindow() {
+        if previewedDuringSession, let original = state.openingHistory.current { onRestorePreview(original) }
+        previewedDuringSession = false
+    }
     private func performAction(_ action: SwitcherAction) {
         guard state.active else { return }
         // Quit disarms release selection. Restore preserves the normal Command–Tab
@@ -307,7 +314,7 @@ final class InputRouter: @unchecked Sendable {
         let effect: SelectionEffect
         if let restored, restored.highlight == state.highlightedAction { effect = state.select(restored.id) }
         else { effect = cycled ? state.commitHighlight() : .none }
-        if effect != .none { heldActivation = false; apply(effect) } else if heldActivation { cancel() }
+        if effect != .none { heldActivation = false; apply(effect) } else if heldActivation { cancel(restoring: true) }
     }
     private func apply(_ effect: SelectionEffect) {
         if case .selected(let id) = effect {
@@ -323,16 +330,22 @@ final class InputRouter: @unchecked Sendable {
             onSelect(id)
         } else if effect == .cancelled {
             onCancel()
-            if previewedDuringSession, let original = state.openingHistory.current { onRestorePreview(original) }
-            previewedDuringSession = false
+            restorePreviewedWindow()
         }
         if effect != .none { publish() }
+    }
+    /// Past this, the keys are being held to look at the list rather than tapped to swap.
+    private static let quietRevealDelay = 0.2
+    private func revealIfStillHeld(_ session: UInt64) {
+        guard quietSession == session, state.active, state.session == session else { return }
+        publish()
     }
     /// `silent` still records the state for `bridge.latest` but never schedules `onState`, so
     /// the switcher panel never appears on screen for this publish.
     private func publish(silent: Bool = false) {
         // Submit on the input lane so a committed selection/cancellation cannot be
         // overtaken by an older main-thread presentation requesting a preview.
+        quietSession = nil
         let enabled = bridge.withValue { $0.settings.appearance.desktopSpotlight.previewsWindows }
         let preview = silent || actionPreviewSuspended ? nil : Self.previewTarget(in: state, enabled: enabled)
         if preview != nil { previewedDuringSession = true }
@@ -498,7 +511,13 @@ final class InputRouter: @unchecked Sendable {
             }
             // Holding the cycle key down keeps advancing, matching the system switcher's
             // key-repeat behavior; every other key's autorepeat stays inert once handled.
-            if repeated, state.active, state.query == nil, code == 48 || code == 125 || code == 126 {
+            if repeated, state.active, state.query == nil, code == 123 || code == 124 {
+                // The state decides: Left and Right walk the grid layouts, but in Fold they
+                // open and leave an app, which must happen once per press.
+                restoredWhileHeld = nil
+                let effect = state.handle(.lateral(code == 124 ? 1 : -1), repeated: true)
+                if effect != .none { apply(effect) }
+            } else if repeated, state.active, state.query == nil, code == 48 || code == 125 || code == 126 {
                 let heldFlags = event.flags.intersection(Shortcut.relevant)
                 let key: SelectionKey = code == 126 || heldFlags.contains(.maskShift) ? .previous : .next
                 restoredWhileHeld = nil
@@ -535,7 +554,7 @@ final class InputRouter: @unchecked Sendable {
             retrigger = state.active && (code == 48 || heldActivation || modifiersHeldSinceOpen)
             if !retrigger {
                 ownership.claim(code); lastTapActivation = CFAbsoluteTimeGetCurrent()
-                if state.active { cancel() } else {
+                if state.active { cancel(restoring: true) } else {
                     let trace = recognizeActivation(source: "eventTap", eventTimestamp: event.timestamp)
                     onCancel(); let onPrevious = openSession(trace)
                     heldActivation = settings.activation.behavior == .hold; modifiersHeldSinceOpen = true
@@ -546,7 +565,14 @@ final class InputRouter: @unchecked Sendable {
                     // further cycling, modifiersReleased() commits straight to the previous
                     // window and the panel is never seen. Cycling further (below) always
                     // publishes normally, so continuing to hold still reveals the switcher.
-                    publish(silent: heldActivation && onPrevious && settings.activation.quietReturnEnabled)
+                    let quiet = heldActivation && onPrevious && settings.activation.quietReturnEnabled
+                    publish(silent: quiet)
+                    if quiet {
+                        let session = state.session; quietSession = session
+                        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now()+Self.quietRevealDelay) { [weak self] in
+                            self?.perform { [weak self] in self?.revealIfStillHeld(session) }
+                        }
+                    }
                 }
                 return nil
             }
@@ -785,6 +811,7 @@ extension InputRouter {
     /// it can be asserted immediately after `replayForTesting` without waiting on the run loop.
     func routeForTesting(_ event: CGEvent) -> Bool { route(event.type, event) == nil }
     var stateForTesting: SelectionState { state }
+    func revealHeldForTesting() { revealIfStillHeld(state.session) }
     var presentationPendingForTesting: Bool { bridge.withValue { $0.presentationPending } }
     func markRunningForTesting() {
         bridge.withValue { $0.running = true; $0.loop = CFRunLoopGetCurrent() }

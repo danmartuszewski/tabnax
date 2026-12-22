@@ -75,9 +75,15 @@ public struct LabelSession: Sendable {
         result.tabs = source.tabs.map { t in
             var t = t; t.address = (try? pool.address(for:t.id,name:t.app + " " + t.title)) ?? ""; return t
         }
+        let childCounts = Dictionary(grouping: source.windows + source.tabs, by: { $0.groupOwner }).mapValues(\.count)
         result.apps = source.apps.map { t in
             var t = t
             let identity = appIdentities[t.id] ?? t.id
+            // An app whose windows are listed has no row to show a letter on, so it leaves the
+            // short ones to its windows. Fixed letters and ones already handed out are kept.
+            if appIdentities[t.id] == nil, childCounts[t.id.process] != nil, pool.assignments[identity] == nil {
+                t.address = ""; return t
+            }
             t.address = (try? pool.address(for:identity,name:t.app)) ?? ""; return t
         }
         // Apps with a manually-fixed shortcut letter keep that exact letter as their Fold
@@ -85,7 +91,6 @@ public struct LabelSession: Sendable {
         // dedicated `heads` book instead of the flat pool address, so a handful of apps is
         // never crowded into multi-letter codes by however many windows/tabs are open.
         let fixedIdentities = Set(appIdentities.values)
-        let childCounts = Dictionary(grouping: source.windows + source.tabs, by: { $0.groupOwner }).mapValues(\.count)
         // An app with nothing to switch to never appears in Fold/Canopy, so it takes no head
         // until it does: otherwise running-but-windowless apps quietly use up the single
         // letters (and the initials) that the apps actually on screen would have had.

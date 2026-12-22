@@ -137,14 +137,6 @@ import Testing
     var state = SelectionState(); state.update(.init(windows:[t])); state.open()
     #expect(state.handle(.navigate(5)) == .changed); #expect(state.active && state.cursor == 0)
 }
-@Test func latticeNavigationChoosesVisibleBranchForATabInTheSharedPool() {
-    let t = Target(id:TargetID(process:UUID(),window:UUID()),app:"Arc",title:"Tab",address:"jj")
-    var state = SelectionState(); state.configure(mode:.lattice); state.update(.init(tabs:[t])); state.open()
-    #expect(state.highlightedAction == .branch("j"))
-    #expect(state.handle(.enter) == .changed)
-    #expect(state.handle(.enter) == .selected(t.id))
-}
-
 @Test func wheelGesturesRequireAnOwnedStartAndKeepTheirFoldRegion() {
     var gesture = WheelGesture()
     #expect(gesture.navigate(region:nil,phase:.began,delta:40,precise:true,momentum:false) == nil)
@@ -192,7 +184,7 @@ import Testing
     // policy change (which only affects window/app pool addresses) leaves it untouched.
     #expect(mapped.windows.map(\.foldAddress) == old.windows.map(\.foldAddress))
     #expect(mapped.windows.allSatisfy { $0.address.count == 2 })
-    #expect(mapped.apps.allSatisfy { $0.address.count == 2 })
+    #expect(mapped.apps.allSatisfy { $0.address.isEmpty }) // Its windows have the rows.
     for mode in DisplayMode.allCases {
         var state = SelectionState(); state.configure(mode:mode); state.update(old); state.open(); _ = state.handle(.beginSearch); _ = state.handle(.query("Window 41"))
         #expect(state.handle(.enter) == .selected(source.windows[41].id))
@@ -219,7 +211,7 @@ func nameInitialsAreSelectableInEveryLayout(policy: AssignmentPolicy) {
     var session = LabelSession(selection:selection)
     let mapped = session.map(source)
     #expect(mapped.windows.map(\.address) == ["o", "n", "m"])
-    let codes = (mapped.windows + mapped.apps).map(\.address)
+    let codes = (mapped.windows + mapped.apps).map(\.address).filter { !$0.isEmpty }
     #expect(Set(codes).count == codes.count)
     for mode in DisplayMode.allCases {
         var state = SelectionState(); state.configure(mode:mode); state.update(mapped)
@@ -253,7 +245,7 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
     let mapped = session.map(.init(windows:[window],apps:apps,tabs:[tab]))
     #expect(mapped.windows[0].address == "n")
     #expect(mapped.tabs[0].address == "m")
-    for mode in [DisplayMode.shore, .beacons, .lattice, .relay] {
+    for mode in [DisplayMode.shore, .beacons] {
         var state = SelectionState(); state.configure(mode:mode); state.update(mapped); state.open()
         #expect(state.handle(.letter("n")) == .selected(window.id))
         state.open()
@@ -400,14 +392,14 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
 
 @Test func shiftOnlyPrintableChordsRejectedButLegacySettingsRecover() throws {
     for key: UInt16 in [0, 49, 18, 41, 65, 93] {
-        var settings = SettingsDocument(); settings.mode = .relay; settings.includeHidden = false
+        var settings = SettingsDocument(); settings.mode = .fold; settings.includeHidden = false
         settings.activation.keyCode = key; settings.activation.modifiers = 1 << 17
         settings.activation.behavior = .hold; settings.activation.side = .right
         #expect(throws: (any Error).self) { try settings.validated() }
         let migrated = try JSONDecoder().decode(SettingsDocument.self, from: JSONEncoder().encode(settings)).validated()
         #expect(migrated.activation.isChord)
         #expect(migrated.activation.behavior == .hold && migrated.activation.side == .right)
-        #expect(migrated.mode == .relay && !migrated.includeHidden && !migrated.searchActivation.enabled)
+        #expect(migrated.mode == .fold && !migrated.includeHidden && !migrated.searchActivation.enabled)
         settings = .init(); settings.searchActivation.shortcut.keyCode = key; settings.searchActivation.shortcut.modifiers = 1 << 17
         #expect(throws: (any Error).self) { try settings.validated() }
     }
@@ -459,4 +451,20 @@ func nameBasedLettersFallBackWithoutCollisions(policy: AssignmentPolicy) throws 
     #expect(try assembler.accept(chunk(0, [a])) == nil)
     #expect(try assembler.accept(chunk(0, [b], parts: 1, id: UUID().uuidString)) == [b], "New snapshot replaces incomplete prior data")
     #expect(try assembler.accept(BrowserMessage(kind: "snapshot", connection: connection, tabs: [a])) == [a], "Legacy companions remain compatible")
+}
+
+@Test func retiredLayoutsMoveToTheirReplacementAndUnknownOnesStillFail() throws {
+    var settings = SettingsDocument(); settings.includeHidden = false; settings.traversalOrder = .stable
+    settings.positions = ["lattice": .defaults(for: .canopy), "fold": .defaults(for: .fold)]
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+    func decode(_ mode: String) throws -> SettingsDocument {
+        object["mode"] = mode
+        return try JSONDecoder().decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: object)).validated()
+    }
+    for (old, new) in [("lattice", DisplayMode.canopy), ("relay", .shore), ("fold", .fold)] {
+        let migrated = try decode(old)
+        #expect(migrated.mode == new && !migrated.includeHidden && migrated.traversalOrder == .stable)
+        #expect(migrated.positions.keys.sorted() == ["fold"])
+    }
+    #expect(throws: (any Error).self) { try decode("future-layout") }
 }

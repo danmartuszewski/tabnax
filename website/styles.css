@@ -1308,39 +1308,6 @@ kbd {
 .app-family .destination-title {
   font-size: 9px;
 }
-.desktop[data-mode="lattice"] .switcher {
-  width: 70%;
-  right: 15%;
-  top: 85px;
-  max-height: 405px;
-}
-.lattice-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-.lattice-grid .destination {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 13px;
-  padding: 15px;
-  min-height: 133px;
-  border-color: var(--border);
-  align-content: start;
-}
-.lattice-grid .destination-text {
-  grid-column: 1/-1;
-  order: 3;
-  gap: 6px;
-}
-.lattice-grid .destination-title {
-  white-space: normal;
-  font-size: 11px;
-  line-height: 1.4;
-}
-.lattice-grid .destination kbd {
-  align-self: start;
-}
 .desktop[data-mode="fold"] .switcher {
   width: 555px;
   right: 10%;
@@ -1497,93 +1464,11 @@ kbd {
   border-top: 1px solid var(--border);
   border-radius: 0;
 }
-.desktop[data-mode="relay"] .switcher {
-  top: 84px;
-  right: 11%;
-  width: 78%;
-  max-height: 410px;
-}
-.relay-pair {
-  display: grid;
-  grid-template-columns: 1fr 27px 1.45fr;
-  align-items: center;
-  gap: 13px;
-  padding: 12px 12px 18px;
-}
-.relay-pair > span {
-  text-align: center;
-  color: var(--key);
-  font-size: 22px;
-}
-.relay-label {
-  font: 8px var(--mono);
-  letter-spacing: 1px;
-  color: var(--soft);
-  margin: 5px 11px 9px;
-}
-.relay-current .destination {
-  opacity: 0.7;
-}
-.relay-previous {
-  padding: 9px;
-  border: 1px solid var(--selected-border);
-  background: var(--selected);
-  border-radius: 8px;
-}
-.relay-previous .relay-label {
-  color: var(--key);
-}
-.return-button {
-  width: calc(100% - 16px);
-  margin: 8px;
-  padding: 8px 10px;
-  border-radius: 5px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 10px;
-  background: var(--key);
-  color: var(--key-text);
-}
-.return-button kbd {
-  background: transparent;
-  color: inherit;
-  border-color: color-mix(in srgb, var(--key-text) 20%, transparent);
-  font-size: 9px;
-}
-.relay-shelf {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  border-top: 1px solid var(--border);
-  padding-top: 9px;
-}
-.relay-shelf .destination {
-  border-color: var(--border);
-  padding: 10px 7px;
-  gap: 7px;
-}
-.relay-shelf .destination-title {
-  font-size: 9px;
-}
-.relay-shelf .destination-meta {
-  font-size: 7px;
-}
-.relay-shelf .app-icon {
-  width: 23px;
-  height: 23px;
-}
-.relay-shelf kbd {
-  font-size: 10px;
-  min-width: 23px;
-}
 .search-results .destination {
   min-height: 51px;
 }
 .desktop[data-mode="canopy"] .switcher:has(.search-results),
-.desktop[data-mode="fold"] .switcher:has(.search-results),
-.desktop[data-mode="lattice"] .switcher:has(.search-results),
-.desktop[data-mode="relay"] .switcher:has(.search-results) {
+.desktop[data-mode="fold"] .switcher:has(.search-results) {
   width: 420px;
   max-height: 425px;
   top: 65px;
@@ -2445,10 +2330,6 @@ dialog::backdrop {
   .app-family .destination > .app-icon {
     display: none;
   }
-  .desktop[data-mode="lattice"] .switcher {
-    width: 84%;
-    right: 8%;
-  }
   .beacon-plaque {
     width: 205px;
   }
@@ -2461,10 +2342,6 @@ dialog::backdrop {
   }
   .desktop[data-mode="beacons"] .switcher-footer {
     width: 262px;
-  }
-  .desktop[data-mode="relay"] .switcher {
-    width: 90%;
-    right: 5%;
   }
   .detail-band-inner {
     gap: 60px;
@@ -2687,23 +2564,6 @@ dialog::backdrop {
     width: 24px;
     height: 24px;
   }
-  .desktop[data-mode="lattice"] .switcher {
-    width: 90%;
-    right: 5%;
-    top: 60px;
-    max-height: 435px;
-  }
-  .lattice-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .lattice-grid .destination {
-    padding: 11px;
-    min-height: 119px;
-    gap: 8px;
-  }
-  .lattice-grid .destination-title {
-    font-size: 9px;
-  }
   .desktop[data-mode="beacons"] .switcher {
     width: 94%;
     right: 3%;
@@ -2728,27 +2588,6 @@ dialog::backdrop {
   }
   .desktop[data-mode="beacons"] .switcher-footer {
     width: 242px;
-  }
-  .relay-shelf {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .relay-pair {
-    gap: 5px;
-    padding: 9px 0;
-  }
-  .relay-pair .destination {
-    gap: 7px;
-    padding-inline: 6px;
-  }
-  .relay-pair .destination-title {
-    font-size: 10px;
-  }
-  .relay-pair .app-icon {
-    width: 23px;
-    height: 23px;
-  }
-  .relay-previous {
-    padding: 5px;
   }
   .flow-section {
     padding-block: 73px 60px;
@@ -3244,27 +3083,6 @@ dialog::backdrop {
     font-size: 9px;
     min-width: 21px;
   }
-  .desktop[data-mode="lattice"] .switcher {
-    top: 42px;
-    right: 4%;
-    width: 92%;
-    max-height: 440px;
-  }
-  .lattice-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-  }
-  .lattice-grid .destination {
-    min-height: 106px;
-    padding: 9px;
-    gap: 8px;
-  }
-  .lattice-grid .destination-title {
-    font-size: 10px;
-  }
-  .lattice-grid .destination-meta {
-    font-size: 7px;
-  }
   .desktop[data-mode="fold"] .switcher {
     width: 92%;
     right: 4%;
@@ -3371,78 +3189,8 @@ dialog::backdrop {
     overflow: auto;
     scrollbar-width: none;
   }
-  .desktop[data-mode="relay"] .switcher {
-    top: 48px;
-    width: 92%;
-    right: 4%;
-    max-height: 432px;
-  }
-  .relay-pair {
-    grid-template-columns: 1fr 15px 1.35fr;
-    gap: 5px;
-    padding: 4px 0 12px;
-  }
-  .relay-pair > span {
-    font-size: 15px;
-  }
-  .relay-pair .destination {
-    flex-wrap: wrap;
-    gap: 7px;
-    min-height: 85px;
-    align-content: start;
-  }
-  .relay-pair .destination-text {
-    order: 3;
-    flex-basis: 100%;
-  }
-  .relay-pair .destination-title {
-    white-space: normal;
-    font-size: 9px;
-  }
-  .relay-pair .destination kbd {
-    font-size: 9px;
-    margin-left: auto;
-    min-width: 20px;
-  }
-  .relay-label {
-    font-size: 6px;
-    margin: 4px 6px 7px;
-  }
-  .relay-previous {
-    padding: 5px;
-  }
-  .return-button {
-    font-size: 7px;
-    padding: 6px;
-    margin: 7px 0 0;
-    width: 100%;
-    gap: 2px;
-  }
-  .return-button kbd {
-    font-size: 7px;
-    padding: 2px;
-  }
-  .relay-shelf .destination {
-    gap: 5px;
-    min-height: 70px;
-    flex-wrap: wrap;
-  }
-  .relay-shelf .destination-text {
-    order: 3;
-    flex-basis: 100%;
-  }
-  .relay-shelf .destination-title {
-    font-size: 8px;
-    white-space: normal;
-  }
-  .relay-shelf .destination kbd {
-    margin-left: auto;
-    font-size: 9px;
-  }
   .desktop[data-mode="canopy"] .switcher:has(.search-results),
   .desktop[data-mode="fold"] .switcher:has(.search-results),
-  .desktop[data-mode="lattice"] .switcher:has(.search-results),
-  .desktop[data-mode="relay"] .switcher:has(.search-results),
   .desktop[data-mode="beacons"] .switcher:has(.search-results) {
     width: 92%;
     right: 4%;

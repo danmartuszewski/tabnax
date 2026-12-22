@@ -7,6 +7,106 @@ import ApplicationServices
 @testable import Tabnax
 import TabnaxCore
 
+final class StartupContractTests: XCTestCase {
+    func testRestartHandoffWaitsForPreviousProcessWithoutSignallingIt() throws {
+        XCTAssertFalse(InstanceLease.waitForExit(of: getpid(), timeout: 0))
+        let previous = Process(); previous.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        previous.arguments = ["0.1"]; try previous.run()
+        defer { if previous.isRunning { previous.terminate() } }
+        XCTAssertTrue(InstanceLease.waitForExit(of: previous.processIdentifier, timeout: 3))
+        XCTAssertEqual(previous.terminationStatus, 0)
+    }
+
+    func testInstanceLeaseRejectsCompetingOpensAndReleasesAfterOwnerExits() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tabnax-lease-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("instance.lock")
+        var lease = try InstanceLease.acquire(at: url)
+        XCTAssertNotNil(lease)
+        try withExtendedLifetime(lease) { XCTAssertNil(try InstanceLease.acquire(at: url)) }
+        lease = nil
+        XCTAssertNotNil(try InstanceLease.acquire(at: url))
+        let alias = directory.appendingPathComponent("alias.lock")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: url)
+        XCTAssertThrowsError(try InstanceLease.acquire(at: alias))
+    }
+
+    @MainActor func testRepeatedAppStartupAndCheckpointCopiesWithValidAndDamagedPreferences() async throws {
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tabnax-startup-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for damaged in [false, true] {
+            let domain = "pl.tabnax.tests.startup.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            defer { defaults.removePersistentDomain(forName: domain) }
+            let settings = damaged ? Data("{broken".utf8) : try JSONEncoder().encode(SettingsDocument())
+            defaults.set(settings, forKey: "settingsDocument.v1")
+            defaults.synchronize()
+            for attempt in 0..<3 {
+                let report = directory.appendingPathComponent("\(damaged)-\(attempt).json")
+                let console = directory.appendingPathComponent("\(damaged)-\(attempt).log")
+                FileManager.default.createFile(atPath: console.path, contents: nil)
+                let output = try FileHandle(forWritingTo: console)
+                defer { try? output.close() }
+                let process = Process(); process.executableURL = executable
+                process.arguments = ["--verify-startup", report.path, "--test-domain", domain]
+                if attempt == 0 { process.arguments! += ["--restart-after", String(Int32.max)] }
+                // The parent remains XCTest-hosted; children verify ordinary app loading.
+                process.environment = ProcessInfo.processInfo.environment.filter {
+                    !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("XCInject") && $0.key != "DYLD_INSERT_LIBRARIES"
+                }
+                process.standardOutput = output; process.standardError = output
+                try process.run()
+                for _ in 0..<200 {
+                    if !process.isRunning { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !process.isRunning else { process.terminate(); XCTFail("Startup verification timed out"); return }
+                let diagnostics = (try? String(contentsOf: console, encoding: .utf8)) ?? ""
+                XCTAssertEqual(process.terminationStatus, 0, diagnostics)
+                let data = try Data(contentsOf: report)
+                let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertEqual(json["passed"] as? Bool, true)
+                XCTAssertEqual(json["preferencesReadOnly"] as? Bool, damaged)
+                XCTAssertEqual(defaults.data(forKey: "settingsDocument.v1"), settings, "Startup must preserve saved data")
+            }
+        }
+    }
+}
+
+final class DiagnosticsContractTests: XCTestCase {
+    func testDiagnosticCaptureRetainsNewestOutputAndReportsFailureAndTimeout() {
+        let output = Diagnostics.capture(URL(fileURLWithPath: "/usr/bin/printf"), arguments: ["0123456789"], limit: 4)
+        XCTAssertEqual(output.text, "6789"); XCTAssertTrue(output.truncated); XCTAssertEqual(output.status, "complete")
+        let failure = Diagnostics.capture(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "printf failure; exit 7"])
+        XCTAssertEqual(failure.status, "exit 7"); XCTAssertEqual(failure.text, "failure")
+        let timeout = Diagnostics.capture(URL(fileURLWithPath: "/bin/sleep"), arguments: ["2"], timeout: 0.02)
+        XCTAssertEqual(timeout.status, "timed out")
+    }
+
+    func testDiagnosticReportFiltersCrashFilesAndPreservesBoundedEvidence() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tabnax-report-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("fixture crash".utf8).write(to: directory.appendingPathComponent("Tabnax-fixture.ips"))
+        let unrelated = directory.appendingPathComponent("OtherApp.ips")
+        try Data("unrelated".utf8).write(to: unrelated)
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("Tabnax-alias.ips"), withDestinationURL: unrelated)
+        try Data(repeating: 65, count: 1_048_577).write(to: directory.appendingPathComponent("Tabnax-large.ips"))
+        let report = Diagnostics.report(log: CapturedDiagnostics(text: "retained log", status: "complete", truncated: false), crashDirectory: directory)
+        XCTAssertEqual(Set(report.crashes.map(\.filename)), ["Tabnax-fixture.ips", "Tabnax-large.ips"])
+        XCTAssertEqual(report.crashes.first { $0.filename == "Tabnax-fixture.ips" }?.content, "fixture crash")
+        XCTAssertEqual(report.crashes.first { $0.filename == "Tabnax-large.ips" }?.truncated, true)
+        XCTAssertEqual(report.executableSHA256.count, 64)
+        let output = directory.appendingPathComponent("diagnostics.json")
+        try report.write(to: output)
+        let decoded = try JSONDecoder().decode(DiagnosticReport.self, from: Data(contentsOf: output))
+        XCTAssertEqual(decoded.log.text, "retained log"); XCTAssertEqual(decoded.crashes.count, 2)
+        XCTAssertEqual(decoded.crashCollectionStatus, "complete")
+    }
+}
+
 final class ThemeMaterialTests: XCTestCase {
     @MainActor private func descendants(_ view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap(descendants)
@@ -39,7 +139,9 @@ final class ThemeMaterialTests: XCTestCase {
     @MainActor func testBeaconsSeparatesTabsAndAppsFromWindowGeometryFailures() {
         var labels = LabelSession(), state = SelectionState()
         state.configure(mode: .beacons)
-        state.update(labels.map(SettingsModel.samples())); state.open()
+        var samples = SettingsModel.samples()
+        samples.apps.append(Target(id: .init(process: UUID()), app: "Windowless", title: "Windowless", isRunning: true))
+        state.update(labels.map(samples)); state.open()
         let presenter = SwitcherPresenter(); presenter.previewOnly = true; presenter.embedded = true
         presenter.previewSize = CGSize(width: 750, height: 650)
         presenter.present(state, icons: [:], status: "")
@@ -141,7 +243,7 @@ final class FilteringLayoutTests: XCTestCase {
                 switch mode {
                 case .shore:
                     XCTAssertEqual(Set(rows().map { $0.frame.minX }).count, 1)
-                    let expected = state.query == "needle" ? ["l", "uu", "k"] : ["j", "l", "uu", "i", "k", "o"]
+                    let expected = state.query == "needle" ? ["l", "uu", "k"] : ["j", "l", "uu", "k"]
                     XCTAssertEqual(rows().sorted { $0.frame.minY < $1.frame.minY }.map { $0.accessibilityIdentifier() }, expected.map { "target-" + $0 })
                 case .canopy:
                     let alpha = try XCTUnwrap(rows().first { $0.accessibilityIdentifier() == "target-ik" })
@@ -150,20 +252,10 @@ final class FilteringLayoutTests: XCTestCase {
                     XCTAssertLessThan(alpha.frame.minX, beta.frame.minX)
                     XCTAssertEqual(alpha.frame.minX, tab.frame.minX)
                     XCTAssertTrue(labels().contains("Alpha") && labels().contains("Beta"))
-                case .lattice:
-                    XCTAssertTrue(rows().allSatisfy { $0.frame.height >= 100 })
-                    XCTAssertGreaterThan(Set(rows().map { $0.frame.minX }).count, 1)
-                    let expected = state.query == "needle" ? ["l", "uu", "k"] : ["j", "l", "uu", "i", "k", "o"]
-                    XCTAssertEqual(rows().sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }.map { $0.accessibilityIdentifier() }, expected.map { "target-" + $0 })
                 case .fold:
                     let family = try XCTUnwrap(descendants(presenter.embeddedView).first { $0.accessibilityIdentifier() == "family-i" })
                     XCTAssertTrue(rows().allSatisfy { $0.frame.minX > family.frame.maxX })
                     XCTAssertTrue(labels().contains("APPS"))
-                case .relay:
-                    XCTAssertFalse(labels().contains("CURRENT WINDOW"))
-                    XCTAssertFalse(labels().contains("Not in search results"))
-                    XCTAssertEqual(rows().count, state.displayMatches.count)
-                    XCTAssertGreaterThan(Set(rows().map { $0.frame.minX }).count, 1)
                 case .beacons:
                     XCTAssertTrue(labels().contains { $0.hasPrefix(state.hasSearchTerms ? "TARGETS" : "WINDOWS") })
                     XCTAssertGreaterThan(Set(rows().map { $0.frame.minX }).count, 1)
@@ -241,32 +333,6 @@ final class FilteringLayoutTests: XCTestCase {
         presenter.present(state, icons: [:], status: "")
         XCTAssertEqual(try childKey().1.stringValue, "IK")
         XCTAssertEqual(state.handle(.enter), .selected(snapshot.windows[2].id))
-    }
-    @MainActor func testRelayStacksItsPairWithinANarrowPreview() throws {
-        let snapshot = fixture()
-        let presenter = SwitcherPresenter(); presenter.previewOnly = true; presenter.embedded = true
-        presenter.previewSize = CGSize(width: 350, height: 600)
-        defer { presenter.dismiss() }
-        var state = SelectionState(); state.configure(mode: .relay); state.update(snapshot); state.open()
-        presenter.present(state, icons: [:], status: "")
-        presenter.embeddedView.layoutSubtreeIfNeeded()
-        let rows = descendants(presenter.embeddedView).compactMap { $0 as? NSButton }
-        let current = try XCTUnwrap(rows.first { $0.accessibilityIdentifier() == "target-j" })
-        let previous = try XCTUnwrap(rows.first { $0.accessibilityIdentifier() == "target-k" })
-        XCTAssertEqual(current.frame.minX, previous.frame.minX)
-        XCTAssertGreaterThan(previous.frame.minY, current.frame.maxY)
-        XCTAssertEqual(current.frame.width, previous.frame.width)
-        for row in [current, previous] {
-            let body = try XCTUnwrap(row.superview)
-            XCTAssertGreaterThanOrEqual(row.frame.minX, 0)
-            XCTAssertLessThanOrEqual(row.frame.maxX, body.bounds.width)
-            for label in row.subviews.compactMap({ $0 as? NSTextField }) {
-                XCTAssertGreaterThanOrEqual(label.frame.minX, 0)
-                XCTAssertLessThanOrEqual(label.frame.maxX, row.bounds.width)
-            }
-        }
-        // Rearranging the two cards must not change Return's destination.
-        XCTAssertEqual(state.handle(.enter), .selected(snapshot.windows[1].id))
     }
     @MainActor func testFoldCompactLargeFamiliesKeepNamesKeysAndIconsSeparate() throws {
         for familyAddress in ["i", "iiii"] {
@@ -611,13 +677,13 @@ final class NativeContractTests: XCTestCase {
         XCTAssertEqual(consumed, [true, true, true, true, false, false, false, false, false, false])
         XCTAssertTrue(selected.withValue { $0.isEmpty })
     }
-    func testRelayEnterRoutesOnlyAnObservedPreviousWindow() {
+    func testEnterAfterOpeningReturnsToThePreviousWindow() {
         let selected = Locked<[TargetID]>([])
         let a = TargetID(process: UUID(), window: UUID()), b = TargetID(process: UUID(), window: UUID())
         var history = FocusHistory(); history.observe(a); history.observe(b)
         let snapshot = CatalogueSnapshot(windows: [Target(id: a, app: "A", title: "A", address: "j"), Target(id: b, app: "B", title: "B", address: "k")], history: history)
         let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {}, onHealth: { _ in })
-        let consumed = router.replayForTesting(snapshot: snapshot, mode: .relay, settings: .chord, events: [event(49, flags: [.maskControl, .maskAlternate]), event(49, false), event(36), event(36, false)])
+        let consumed = router.replayForTesting(snapshot: snapshot, mode: .shore, settings: .chord, events: [event(49, flags: [.maskControl, .maskAlternate]), event(49, false), event(36), event(36, false)])
         XCTAssertTrue(consumed.allSatisfy { $0 }); XCTAssertEqual(selected.withValue { $0 }, [a])
     }
     func testRealRouterCancellationAndModifiedTypingPassThrough() {
@@ -791,6 +857,42 @@ final class NativeContractTests: XCTestCase {
         ])
         XCTAssertEqual(selected.withValue { $0 }, [a], "quietReturn must only hide the panel, never change which window is selected")
     }
+    func testHeldKeysRevealTheListAfterAQuietReturn() {
+        let a = TargetID(process: UUID(), window: UUID()), b = TargetID(process: UUID(), window: UUID())
+        var history = FocusHistory(); history.observe(a); history.observe(b)
+        let snapshot = CatalogueSnapshot(windows: [Target(id: a, app: "A", title: "A", address: "j"), Target(id: b, app: "B", title: "B", address: "k")], history: history)
+        var settings = SettingsDocument(); settings.activation.useCommandTab(); settings.activation.behavior = .hold
+        settings.activation.quietReturn = true
+        for released in [false, true] {
+            let router = InputRouter(onState: { _ in }, onSelect: { _ in }, onCancel: {}, onHealth: { _ in })
+            let down = [event(48, flags: .maskCommand), event(48, false)]
+            _ = router.replayForTesting(snapshot: snapshot, settings: settings, events: released ? down + [modifiers([])] : down)
+            let before = router.presentationPendingForTesting
+            router.revealHeldForTesting()
+            if released { XCTAssertEqual(router.presentationPendingForTesting, before, "A finished tap must not reopen the panel") }
+            else { XCTAssertFalse(before); XCTAssertTrue(router.presentationPendingForTesting) }
+        }
+    }
+    func testClosingWithTheTriggerOrByLettingGoRestoresThePreviewedWindow() {
+        let a = TargetID(process: UUID(), window: UUID()), b = TargetID(process: UUID(), window: UUID())
+        let frame = CGRect(x: 10, y: 10, width: 400, height: 300)
+        var history = FocusHistory(); history.observe(a); history.observe(b)
+        let snapshot = CatalogueSnapshot(windows: [Target(id: a, app: "A", title: "A", address: "j", bounds: frame), Target(id: b, app: "B", title: "B", address: "k", bounds: frame)], history: history)
+        let chord: CGEventFlags = [.maskControl, .maskAlternate]
+        for hold in [false, true] {
+            let restored = Locked<[TargetID]>([]), selected = Locked<[TargetID]>([])
+            let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {},
+                                     onRestorePreview: { id in restored.withValue { $0.append(id) } }, onHealth: { _ in })
+            var settings = SettingsDocument.chord; settings.activation.behavior = hold ? .hold : .latch
+            settings.appearance.desktopSpotlight.enabled = true
+            // Hold: typing after opening means letting go closes. Latch: the chord again closes.
+            let close = hold ? [event(44, flags: chord), event(44, false), modifiers([])]
+                : [modifiers([]), event(49, flags: chord), event(49, false)]
+            _ = router.replayForTesting(snapshot: snapshot, settings: settings, events: [event(49, flags: chord), event(49, false)] + close)
+            XCTAssertFalse(router.stateForTesting.active, "hold=\(hold)")
+            XCTAssertEqual(selected.withValue { $0 }, []); XCTAssertEqual(restored.withValue { $0 }, [b], "hold=\(hold)")
+        }
+    }
     func testLatchedTriggerCyclesWhileModifiersStayDownAndTogglesClosedAfterTheyWereReleased() {
         let a = TargetID(process: UUID(), window: UUID()), b = TargetID(process: UUID(), window: UUID())
         let snapshot = CatalogueSnapshot(windows: [Target(id: a, app: "A", title: "A", address: "j"), Target(id: b, app: "B", title: "B", address: "k")])
@@ -851,6 +953,37 @@ final class NativeContractTests: XCTestCase {
 }
 
 final class ExactWindowIntegrationTests: XCTestCase {
+    @MainActor func testSelfTargetAccessUsesMainThreadEvenWhenSubmittedFromWorkers() async {
+        let coordinator = FocusCoordinator(), id = TargetID(process: UUID(), window: UUID())
+        let app = AXHandle(AXUIElementCreateApplication(getpid()))
+        // A stale process lifetime prevents activation/actions; the boundary still
+        // runs before validation, so this regression needs no permission grant.
+        let process = Tabnax.ProcessInfo(token: id.process, pid: getpid(), name: "Self fixture", app: app, launchDate: .distantPast)
+        let record = WindowRecord(id: id, handle: app, title: "Inert", minimized: false, available: true)
+        coordinator.update([id: FocusTarget(process: process, window: record)])
+        let access = expectation(description: "Self AX access on main thread")
+        coordinator.onSelfAccessForTesting = { XCTAssertTrue(Thread.isMainThread); access.fulfill() }
+        DispatchQueue.global().async { coordinator.preview(id) }
+        await fulfillment(of: [access], timeout: 3)
+        coordinator.cancel()
+
+        let action = expectation(description: "Self action on main thread")
+        coordinator.onSelfAccessForTesting = { XCTAssertTrue(Thread.isMainThread); action.fulfill() }
+        let rejected = expectation(description: "Stale action rejected")
+        coordinator.onActionOutcome = { _, _, success, _ in XCTAssertFalse(success); rejected.fulfill() }
+        DispatchQueue.global().async { coordinator.perform(.restoreWindow, on: id) }
+        await fulfillment(of: [action, rejected], timeout: 3)
+
+        let inspection = expectation(description: "Self action inspection on main thread")
+        coordinator.onSelfAccessForTesting = { XCTAssertTrue(Thread.isMainThread); inspection.fulfill() }
+        let inspected = expectation(description: "Stale menu item disabled")
+        coordinator.inspectActions([SwitcherActionItem(action: .restoreWindow, target: id)]) { items in
+            XCTAssertNotNil(items.first?.disabledReason); inspected.fulfill()
+        }
+        await fulfillment(of: [inspection, inspected], timeout: 3)
+        coordinator.onSelfAccessForTesting = nil
+    }
+
     @MainActor func testRetryingRunningCapturePreservesPendingSelection() async {
         let cancellations = Locked(0)
         let router = InputRouter(onState: { _ in }, onSelect: { _ in }, onCancel: { cancellations.withValue { $0 += 1 } }, onHealth: { _ in })
@@ -1031,6 +1164,88 @@ final class ExactWindowIntegrationTests: XCTestCase {
 }
 
 final class SettingsContractTests: XCTestCase {
+    @MainActor private func drainColorUpdates() async {
+        let drained = expectation(description: "Pending color updates drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        await fulfillment(of: [drained], timeout: 3)
+    }
+
+    @MainActor func testColorWellRedrawsDoNotSaveAndRealEditsCoalesceWithUndo() async throws {
+        let domain = "pl.tabnax.tests.colors.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults), model = SettingsModel(preferences: preferences)
+        model.colorToneDark = false
+        let original = preferences.document, preset = original.appearance.preset
+        let tokens = ThemeTokens.resolve(original.appearance, dark: false)
+        model.stageColor(tokens.key, token: "keyBg", preset: preset, dark: false)
+        await drainColorUpdates()
+        XCTAssertEqual(preferences.document, original); XCTAssertFalse(preferences.canUndo)
+        var changes = 0; preferences.onChange = { _, _ in changes += 1 }
+        model.stageColor(try XCTUnwrap(RGB(hex: "#224466")), token: "keyBg", preset: preset, dark: false)
+        model.stageColor(tokens.key, token: "keyBg", preset: preset, dark: false)
+        await drainColorUpdates()
+        XCTAssertEqual(preferences.document, original); XCTAssertEqual(changes, 0)
+        model.stageColor(try XCTUnwrap(RGB(hex: "#224466")), token: "keyBg", preset: preset, dark: false)
+        model.stageColor(try XCTUnwrap(RGB(hex: "#335577")), token: "keyBg", preset: preset, dark: false)
+        model.stageColor(try XCTUnwrap(RGB(hex: "#8899aa")), token: "selection", preset: preset, dark: false)
+        XCTAssertEqual(preferences.document, original, "Binding callbacks must not publish during the view update")
+        await drainColorUpdates()
+        let overrides = preferences.document.appearance.overrides[preset.rawValue]?["light"]
+        XCTAssertEqual(overrides?["keyBg"], "#335577"); XCTAssertEqual(overrides?["selection"], "#8899aa")
+        XCTAssertEqual(changes, 1)
+        preferences.undo(); XCTAssertEqual(preferences.document, original)
+    }
+
+    @MainActor func testAppearanceSourceBindingDefersSavingAndPreservesUndo() async throws {
+        let domain = "pl.tabnax.tests.source.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults), model = SettingsModel(preferences: preferences)
+        let original = preferences.document
+        model.stageAppearanceSource(.dark)
+        XCTAssertEqual(preferences.document, original)
+        await drainColorUpdates()
+        XCTAssertEqual(preferences.document.appearance.source, .dark); XCTAssertTrue(model.colorToneDark)
+        preferences.undo(); XCTAssertEqual(preferences.document, original)
+        model.stageAppearanceSource(.dark)
+        model.change(preview: false) { $0.appearance.source = .light }
+        await drainColorUpdates()
+        XCTAssertEqual(preferences.document.appearance.source, .light)
+        preferences.undo()
+        model.stageAppearanceSource(.dark); model.stageAppearanceSource(.light)
+        await drainColorUpdates()
+        XCTAssertEqual(preferences.document.appearance.source, .light)
+        preferences.undo()
+        model.stageAppearanceSource(.dark); model.stageAppearanceSource(.system)
+        await drainColorUpdates(); XCTAssertEqual(preferences.document, original)
+        model.stageAppearanceSource(.dark); model.restoreDefaults()
+        await drainColorUpdates(); XCTAssertEqual(preferences.document, SettingsDocument())
+    }
+
+    @MainActor func testPendingColorCallbacksCannotOverwriteNewThemeToneOrReset() async throws {
+        let domain = "pl.tabnax.tests.colors.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults), model = SettingsModel(preferences: preferences)
+        model.colorToneDark = false
+        let color = try XCTUnwrap(RGB(hex: "#335577"))
+        model.stageColor(color, token: "keyBg", preset: preferences.document.appearance.preset, dark: false)
+        model.change(preview: false) { $0.appearance.preset = .sage }
+        let changedTheme = preferences.document
+        await drainColorUpdates(); XCTAssertEqual(preferences.document, changedTheme)
+        model.stageColor(color, token: "keyBg", preset: .sage, dark: false)
+        model.colorToneDark = true
+        await drainColorUpdates(); XCTAssertEqual(preferences.document, changedTheme)
+        model.colorToneDark = false
+        model.stageColor(color, token: "keyBg", preset: .sage, dark: false)
+        model.restoreDefaults()
+        await drainColorUpdates(); XCTAssertEqual(preferences.document, SettingsDocument())
+    }
+
+    func testNativeProcessPathMatchesExecutableAndRejectsMissingProcess() throws {
+        let executable = try XCTUnwrap(Bundle.main.executableURL).resolvingSymlinksInPath().path
+        XCTAssertEqual(URL(fileURLWithPath: BrowserWire.processPath(getpid())).resolvingSymlinksInPath().path, executable)
+        XCTAssertEqual(BrowserWire.processPath(-1), "")
+    }
+
     @MainActor func testInvalidLetterEditKeepsLastValidPreviewConfiguration() {
         let domain = "pl.tabnax.tests.\(UUID())"
         let defaults = UserDefaults(suiteName:domain)!
@@ -1604,7 +1819,7 @@ extension FilteringLayoutTests {
         XCTAssertFalse(try XCTUnwrap(descendants(presenter.embeddedView).compactMap { $0 as? NSSearchField }.first).isHidden)
     }
 
-    @MainActor func testKeyboardNavigationRevealsFoldAndLatticeBranches() throws {
+    @MainActor func testKeyboardNavigationRevealsFoldBranches() throws {
         let apps = Array("abcdefghijklmnopqrstuvwxyz").map { letter in
             Target(id: .init(process: UUID()), app: "App \(letter)", title: "App \(letter)", address: String(letter), foldAddress: String(letter))
         }
@@ -1613,14 +1828,14 @@ extension FilteringLayoutTests {
                 Target(id: .init(process: app.id.process, window: UUID()), app: app.app, title: "Window \(suffix)", address: app.address+suffix, foldAddress: app.address+suffix)
             }
         }
-        for mode in [DisplayMode.fold, .lattice] {
+        for mode in [DisplayMode.fold] {
             let presenter = SwitcherPresenter(); presenter.previewOnly = true; presenter.embedded = true
             presenter.previewSize = CGSize(width: 620, height: 220)
             // Settings reparents this view into its preview host. Detach it here too,
             // so the unused switcher panel cannot clip the wider embedded fixture.
             presenter.embeddedView.removeFromSuperview()
             defer { presenter.dismiss() }
-            let snapshot = CatalogueSnapshot(windows: windows, apps: mode == .fold ? apps : [], allocated: Set(windows.map(\.address)))
+            let snapshot = CatalogueSnapshot(windows: windows, apps: apps, allocated: Set(windows.map(\.address)))
             var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
             presenter.present(state, icons: [:], status: "")
             let scroll = try XCTUnwrap(descendants(presenter.embeddedView).compactMap { $0 as? NSScrollView }.first)
@@ -1628,7 +1843,7 @@ extension FilteringLayoutTests {
             let initialY = scroll.contentView.bounds.minY
             _ = state.handle(.highlight(.branch("z")))
             presenter.present(state, icons: [:], status: ""); presenter.embeddedView.layoutSubtreeIfNeeded()
-            let branch = try XCTUnwrap(descendants(document).first { $0.accessibilityIdentifier() == (mode == .fold ? "family-z" : "cell-z") })
+            let branch = try XCTUnwrap(descendants(document).first { $0.accessibilityIdentifier() == "family-z" })
             XCTAssertGreaterThan(scroll.contentView.bounds.minY, initialY, mode.rawValue)
             // Embedded previews are reparented by Settings; this test uses the scroll viewport
             // because the unused presenter panel still has its initial narrow frame.
@@ -2131,14 +2346,14 @@ extension FilteringLayoutTests {
                     presenter.present(current, icons: [:], status: "")
                     let buttons = descendants(presenter.embeddedView).compactMap { $0 as? NSButton }
                     let prefix = mode == .fold && current.prefix.isEmpty ? "family-" : "target-"
-                    let rows = buttons.filter { ($0.accessibilityIdentifier().hasPrefix(prefix) || (mode == .lattice && $0.accessibilityIdentifier().hasPrefix("cell-"))) && $0.isEnabled }
+                    let rows = buttons.filter { $0.accessibilityIdentifier().hasPrefix(prefix) && $0.isEnabled }
                     let ordered: [NSButton]
                     if mode == .canopy { ordered = rows.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) } }
                     else { ordered = rows.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) } }
                     let expected = current.navigationItems.map { item -> String in
                         switch item.action {
                         case .target(let id): return "target-" + current.targets.first { $0.id == id }!.address
-                        case .branch(let code): return (mode == .fold ? "family-" : "cell-") + code
+                        case .branch(let code): return "family-" + code
                         }
                     }
                     XCTAssertEqual(ordered.map { $0.accessibilityIdentifier() }, expected, "\(mode) / \(order)")
@@ -2178,7 +2393,7 @@ final class OrderingContractTests: XCTestCase {
         let domain = "pl.tabnax.tests.\(UUID())", defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
         let preferences = Preferences(defaults: defaults)
-        XCTAssertEqual(preferences.document.traversalOrder, .stable)
+        XCTAssertEqual(preferences.document.traversalOrder, .recent)
         let model = SettingsModel(preferences: preferences)
         for order in TraversalOrder.allCases {
             var doc = preferences.document; doc.traversalOrder = order

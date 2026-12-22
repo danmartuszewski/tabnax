@@ -99,6 +99,8 @@ enum BrowserWire {
     static func processPath(_ pid:pid_t) -> String {
         var bytes = [CChar](repeating:0,count:4096)
         let result = proc_pidpath(pid,&bytes,UInt32(bytes.count))
-        return result > 0 ? String(cString:bytes) : ""
+        guard result > 0 else { return "" }
+        let path = bytes.prefix(Int(result)).prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: path, as: UTF8.self)
     }
 }

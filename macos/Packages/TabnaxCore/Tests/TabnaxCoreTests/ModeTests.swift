@@ -25,7 +25,7 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     }
     return CatalogueSnapshot(windows: targets, apps: appTargets, alphabet: alphabet, allocated: pool.allocated)
 }
-@Test func fiveFlatModesShareEveryDirectAddress() throws {
+@Test func flatModesShareEveryDirectAddress() throws {
     for count in [6, 8, 10] {
         let snapshot = try modeFixture(count)
         for mode in DisplayMode.allCases where mode != .fold {
@@ -76,49 +76,6 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     _ = state.handle(.prefix(snapshot.apps[2].address)); _ = state.handle(.escape); #expect(state.active && state.prefix.isEmpty)
     let stable = snapshot.windows[2].foldAddress; snapshot.windows.removeLast(); state.update(snapshot)
     #expect(state.targets.first { $0.id == snapshot.windows[2].id }?.address == stable)
-}
-@Test func latticeHoldsCellsAndCanNarrowOverflowWithoutAFrame() throws {
-    for alphabet in [AddressBook.rightHand, AddressBook.leftHand, "abcdef"] {
-        var snapshot = try modeFixture(alphabet: alphabet)
-        var state = SelectionState(); state.configure(mode: .lattice); state.update(snapshot); state.open()
-        let code = snapshot.windows.removeFirst().address; state.update(snapshot)
-        let held = try #require(state.latticeCells.first { $0.address == code })
-        #expect(held.held && held.target == nil && held.descendants.isEmpty)
-        #expect(Set(state.latticeCells.map(\.address)) == Set(alphabet.map(String.init)))
-        let overflow = try #require(state.latticeCells.first { !$0.descendants.isEmpty })
-        #expect(state.handle(.prefix(overflow.address)) == .changed)
-        let target = try #require(state.matches.first)
-        var outcome = SelectionEffect.none
-        for key in target.address.dropFirst(state.prefix.count) { outcome = state.handle(.letter(String(key))) }
-        #expect(outcome == .selected(target.id))
-    }
-}
-@Test func relayUsesObservedDistinctHistoryAndNeverInventsFallback() throws {
-    var snapshot = try modeFixture()
-    let a = snapshot.windows[0].id, b = snapshot.windows[1].id
-    var state = SelectionState(); state.configure(mode: .relay); state.update(snapshot); state.open()
-    #expect(state.handle(.enter) == .none)
-    snapshot.history.observe(a); snapshot.history.observe(a); #expect(snapshot.history.previous == nil)
-    snapshot.history.observe(b); snapshot.history.observe(b); state.update(snapshot)
-    #expect(state.handle(.enter) == .none) // Session return history stays frozen.
-    state.cancel(); state.open()
-    #expect(state.handle(.enter) == .selected(a))
-    #expect(snapshot.history.current == b) // Selecting isn't proof of focus.
-    snapshot.history.observe(a); state.update(snapshot); state.open()
-    #expect(state.handle(.enter) == .selected(b))
-    snapshot.windows.removeAll { $0.id == b }; snapshot.history.retain(live: Set(snapshot.windows.map(\.id)))
-    state.update(snapshot); state.open(); #expect(state.handle(.enter) == .none)
-    #expect(state.active)
-}
-@Test func relayDoesNotChangeHistoryOnCancelSearchModeOrSameWindow() throws {
-    var snapshot = try modeFixture(); let a = snapshot.windows[0].id, b = snapshot.windows[1].id
-    snapshot.history.observe(a); snapshot.history.observe(b)
-    var state = SelectionState(); state.update(snapshot); state.configure(mode: .relay); state.open()
-    _ = state.handle(.beginSearch); _ = state.handle(.query("unique editor")); _ = state.handle(.escape)
-    _ = state.handle(.escape); state.configure(mode: .fold); state.configure(mode: .relay)
-    #expect(state.snapshot.history == snapshot.history)
-    snapshot.windows[0].available = false; state.update(snapshot); state.open()
-    #expect(state.handle(.enter) == .none)
 }
 @Test func searchIsGlobalAndNeverTreatsTextAsAddressesInAnyMode() throws {
     let snapshot = try modeFixture()
@@ -192,13 +149,13 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     #expect(state.targets.map(\.address) == (snapshot.windows + snapshot.apps).map(\.address))
     state.configure(mode: .canopy)
     #expect(state.targets.map(\.address) == snapshot.windows.map(\.foldAddress))
-    state.configure(mode: .relay); state.update(CatalogueSnapshot())
+    state.configure(mode: .beacons); state.update(CatalogueSnapshot())
     #expect(state.targets.isEmpty)
 }
 
 @Test func revisionAloneDoesNotChangeWhatIsRendered() throws {
     var snapshot = try modeFixture(6)
-    var state = SelectionState(); state.configure(mode: .lattice); state.update(snapshot); state.open()
+    var state = SelectionState(); state.configure(mode: .shore); state.update(snapshot); state.open()
     var later = state; snapshot.revision += 1; later.update(snapshot)
     #expect(later != state); #expect(later.rendersSame(as: state))
     snapshot.windows[0].title = "Renamed"; later.update(snapshot)
@@ -222,11 +179,11 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
         _ = state.handle(.beginSearch); _ = state.handle(.query(""))
         let walked = state.navigationItems.map(\.action)
-        let results = state.matches.filter(\.available)
+        let results = state.displayMatches.filter(\.available)
         // Every available result is reachable exactly once, and never through a branch.
         #expect(Set(walked) == Set(results.map { .target($0.id) }), "\(mode)")
         #expect(walked.count == results.count, "\(mode)")
-        guard mode == .shore || mode == .canopy || mode == .fold || mode == .lattice else { continue }
+        guard mode == .shore || mode == .canopy || mode == .fold else { continue }
         // Grouped layouts keep one app's results adjacent, matching their columns and spine.
         let owners = walked.compactMap { action -> UUID? in
             guard case .target(let id) = action else { return nil }
@@ -275,7 +232,8 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     let appB = Target(id:.init(process:b),app:"Beta",title:"Beta",address:"o")
     let snapshot = CatalogueSnapshot(windows:[a1,b1,a2],apps:[appA,appB],tabs:[tab])
     var state = SelectionState(); state.configure(mode:.shore); state.update(snapshot); state.open()
-    let expected = [a1,a2,tab,appA,b1,appB]
+    // Both apps already have rows of their own windows, so neither repeats as an app row.
+    let expected = [a1,a2,tab,b1]
     #expect(state.displayTargets == expected)
     #expect(state.displayMatches == expected)
     #expect(state.navigationItems.map(\.action) == expected.map { .target($0.id) })
@@ -292,7 +250,8 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
     state.open(); #expect(state.handle(.letter("k")) == .selected(b1.id))
     #expect(state.snapshot == snapshot)
     state.configure(mode:.beacons)
-    #expect(state.displayTargets == snapshot.windows + snapshot.tabs + snapshot.apps)
+    #expect(state.displayTargets == snapshot.windows + snapshot.tabs)
+    state.open(); #expect(state.handle(.letter("i")) == .selected(appA.id)) // Its letter still works.
 }
 
 @Test func foldSearchRejectsBranchHighlightsAndEmptySearchCannotSelect() throws {
@@ -311,44 +270,6 @@ private func modeFixture(_ count: Int = 10, alphabet: String = AddressBook.right
         _ = state.handle(.escape)
         #expect(state.query == nil && state.targets == original && state.mode == mode)
     }
-}
-
-@Test func latticeGroupsAppTilesBeforeHeldSlotsAndKeepsOverflowReachable() {
-    let a = UUID(), b = UUID()
-    let a1 = Target(id:.init(process:a,window:UUID()),app:"Alpha",title:"Other",address:"j")
-    let b1 = Target(id:.init(process:b,window:UUID()),app:"Beta",title:"Needle",address:"k")
-    let a2 = Target(id:.init(process:a,window:UUID()),app:"Alpha",title:"Needle",address:"l")
-    let tab = Target(id:.init(process:UUID(),window:UUID()),app:"Alpha",title:"Needle tab",address:"uu",owner:a)
-    let appA = Target(id:.init(process:a),app:"Alpha",title:"Alpha",address:"i")
-    let appB = Target(id:.init(process:b),app:"Beta",title:"Beta",address:"o")
-    let source = CatalogueSnapshot(windows:[a1,b1,a2],apps:[appA,appB],allocated:["j","k","l","uu","i","o","p"],tabs:[tab])
-    var state = SelectionState(); state.configure(mode:.lattice); state.update(source); state.open()
-    #expect(state.latticeCells.prefix(6).map(\.address) == ["j","l","u","i","k","o"])
-    #expect(state.latticeCells.last?.address == "p" && state.latticeCells.last?.held == true)
-    let actions: [NavigationAction] = [.target(a1.id),.target(a2.id),.branch("u"),.target(appA.id),.target(b1.id),.target(appB.id)]
-    #expect(state.navigationItems.map(\.action) == actions)
-    for action in actions {
-        #expect(state.highlightedAction == action); _ = state.handle(.next)
-    }
-    #expect(state.handle(.letter("u")) == .changed)
-    #expect(state.handle(.letter("u")) == .selected(tab.id))
-    state.open(); _ = state.handle(.beginSearch); _ = state.handle(.query("needle"))
-    #expect(state.displayMatches.map(\.id) == [a2,tab,b1].map(\.id))
-    #expect(state.navigationItems.map(\.action) == [a2,tab,b1].map { .target($0.id) })
-    #expect(state.snapshot == source)
-}
-
-@Test func latticeGroupsTargetsInsideSharedOverflowBranches() {
-    let a = UUID(), b = UUID()
-    let windows = [(a,"uj"),(b,"uk"),(a,"ul")].map { owner, address in
-        Target(id:.init(process:owner,window:UUID()),app:"App",title:"Window",address:address)
-    }
-    var state = SelectionState(); state.configure(mode:.lattice)
-    state.update(.init(windows:windows,allocated:Set(windows.map(\.address)))); state.open()
-    #expect(state.handle(.letter("u")) == .changed)
-    #expect(state.latticeCells.prefix(3).map(\.address) == ["uj","ul","uk"])
-    #expect(state.navigationItems.map(\.action) == [windows[0],windows[2],windows[1]].map { .target($0.id) })
-    #expect(state.handle(.letter("k")) == .selected(windows[1].id))
 }
 
 @Test func committingAHighlightedGroupSwitchesToItsFirstMember() throws {

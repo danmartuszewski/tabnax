@@ -520,7 +520,6 @@ struct SwitcherDisplay: Equatable {
     private var familyMinimizedBadges: [String: MinimizedBadge] = [:]
     private var familyLabels: [String: NSTextField] = [:]
     private var familyAddresses: [String: NSTextField] = [:]
-    private var branchTiles: [String: BranchTile] = [:]
     private let emptyStateRefresh = ActionButton(String(localized: "Refresh")) {}
     private var labelPool: [NSTextField] = []
     private var labelCursor = 0
@@ -557,7 +556,6 @@ struct SwitcherDisplay: Equatable {
     /// Also derived once per present(): these SelectionState properties re-filter and re-sort
     /// every target on each read, and the layout reads them several times per frame.
     private var frameDisplayTargets: [Target] = []
-    private var frameLatticeCells: [AddressCell] = []
     /// Collected while laying out, then handed to the body in one assignment.
     private var frameRules: [(rect: CGRect, color: NSColor)] = []
     /// Where the pointer rested when the keyboard last owned the highlight. Rebuilding or
@@ -571,7 +569,7 @@ struct SwitcherDisplay: Equatable {
     private var mouseMonitor: Any?
     private var wheel = WheelGesture()
     private var sessionPlacement = Placement()
-    /// Recomputed once per present() call and read by row()/label()/lattice()/fold();
+    /// Recomputed once per present() call and read by row()/label()/fold();
     /// avoids re-resolving the palette on every row and section label within a frame.
     private var tokens = ThemeTokens.resolve(AppearancePreferences(),dark:false)
     /// Cache for ThemeTokens.resolve keyed by the inputs it depends on; present() is called
@@ -669,8 +667,7 @@ struct SwitcherDisplay: Equatable {
         let menu = NSMenu()
         activeMenu = menu
         let searching = lastState.query != nil
-        let enter = lastState.mode == .relay && lastState.query == nil
-            ? String(localized: "↵  Switch to previous window") : String(localized: "↵  Select highlighted item")
+        let enter = String(localized: "↵  Select highlighted item")
         var shortcuts = [searching ? String(localized: "Search by app, window or tab title") : String(localized: "Type an item's letters to select it"),
                          String(localized: "↑ ↓ / Tab  Move selection"), enter,
                          searching ? String(localized: "Esc  Exit search") : String(localized: "Esc  Back / Close"),
@@ -982,7 +979,6 @@ struct SwitcherDisplay: Equatable {
         lastState = state
         frameMatches = state.displayMatches; frameMatchIDs = Set(frameMatches.map(\.id)); frameHighlight = state.highlightedAction
         frameDisplayTargets = state.displayTargets
-        frameLatticeCells = state.mode == .lattice ? state.latticeCells : []
         frameMinimizedOwners = Set(state.snapshot.windows.filter { $0.minimized && $0.available && $0.isRunning }.map(\.groupOwner))
         let appearance = settings.appearance.source
         let nativeAppearance: NSAppearance? = appearance == .system ? nil : NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
@@ -1050,18 +1046,6 @@ struct SwitcherDisplay: Equatable {
             let natural = CGFloat(columns)*columnWidth + CGFloat(columns-1)*gap + margins + gutter
             geometry.width = max(SwitcherGeometry.size(mode:.fold,count:0).width, natural)
         }
-        if mode == .lattice {
-            // A handful of live targets now trims to a handful of address cells
-            // (SelectionState.latticeCells), so the panel should open close to that height
-            // instead of always allocating for a full alphabet grid. This mirrors the exact
-            // row/column math lattice(width:) below; an underestimate self-corrects in the
-            // same present() call via the grow-to-fit block further down, so this only needs
-            // to be a close approximation, not exact.
-            let cells = frameLatticeCells.count
-            let columns = max(1, min((cells+1)/2, Int(geometry.width/190)))
-            let rows = max(1, Int((Double(cells)/Double(columns)).rounded(.up)))
-            geometry.height = max(180, CGFloat(rows)*(tileHeight+10)+64)
-        }
         let desiredWidth: CGFloat = min(safe.width,geometry.width)
         let defaultHeight = geometry.height
         let desiredHeight = embedded ? safe.height : min(safe.height, defaultHeight)
@@ -1098,7 +1082,7 @@ struct SwitcherDisplay: Equatable {
         scroll.frame = CGRect(x: embedded ? 10 : 18, y: top, width: width-(embedded ? 20 : 36), height: max(40,height-top-bottomMargin))
         footer.font = .systemFont(ofSize: 11)
         footer.maximumNumberOfLines = 1
-        footer.stringValue = mode == .relay && !searchMode ? String(localized: "↑ ↓ Choose · ↵ Previous") : String(localized: "↑ ↓ Choose · ↵ Select")
+        footer.stringValue = String(localized: "↑ ↓ Choose · ↵ Select")
         let footerTip = searchMode ? String(localized: "Use the arrows or Tab to move the highlight, then Return to select.") : String(localized: "Type an item's letters to select it immediately. Use the arrows or Tab to move the highlight.")
         if footer.toolTip != footerTip { footer.toolTip = footerTip }
         func placeControls(at height: CGFloat) {
@@ -1139,9 +1123,7 @@ struct SwitcherDisplay: Equatable {
             switch mode {
             case .shore: bodyHeight = list(frameMatches, width: bodyWidth, state: state, icons: icons)
             case .canopy: bodyHeight = canopy(state, width: bodyWidth, icons: icons)
-            case .lattice: bodyHeight = lattice(state, width: bodyWidth, icons: icons)
             case .fold: bodyHeight = fold(state, width: bodyWidth, icons: icons)
-            case .relay: bodyHeight = relay(state, width: bodyWidth, icons: icons)
             case .beacons:
                 let beaconsStart = CACurrentMediaTime()
                 // The shared target pool also contains browser tabs and application
@@ -1269,11 +1251,11 @@ struct SwitcherDisplay: Equatable {
         previouslySearching = searchMode
         if !embedded { onSurfaces?([panel.frame] + plaques.values.filter(\.isVisible).map(\.frame)) }
         if cursorMoved, let highlight = frameHighlight {
-            // Branches (Fold apps and Lattice overflow) are keyboard destinations too.
+            // Fold apps are keyboard destinations too.
             let selected: NSView?
             switch highlight {
             case .target(let id): selected = rows[id]
-            case .branch(let code): selected = state.mode == .fold ? familyButtons[code] : branchTiles[code]
+            case .branch(let code): selected = familyButtons[code]
             }
             if case .target(let id) = highlight, let item = virtualRows.first(where: { $0.target.id == id }) {
                 body.scrollToVisible(item.frame)
@@ -1515,59 +1497,6 @@ struct SwitcherDisplay: Equatable {
         }
         return y
     }
-    private func lattice(_ state: SelectionState, width: CGFloat, icons: [UUID: NSImage]) -> CGFloat {
-        let cells = frameLatticeCells
-        let columns = max(1, min((cells.count+1)/2, Int(width/190))), w = (width-CGFloat(columns-1)*10)/CGFloat(columns)
-        if state.query != nil {
-            // Search results stay on the same tile grid instead of collapsing into a list.
-            for (i, target) in frameMatches.enumerated() {
-                placeRow(target, frame: CGRect(x: CGFloat(i%columns)*(w+10), y: CGFloat(i/columns)*(tileHeight+10), width: w, height: tileHeight), state: state, icons: icons, outline: cardLine, radius: 9, tile: true)
-            }
-            return CGFloat((frameMatches.count+columns-1)/columns)*(tileHeight+10)
-        }
-        func detail(for cell: AddressCell) -> String {
-            guard !cell.descendants.isEmpty else {
-                return cell.held ? String(localized: "Reserved letter") : String(localized: "Unused")
-            }
-            let names = cell.descendants.prefix(2).map(\.title).joined(separator: " · ")
-            return String(localized: "Open group · \(cell.descendants.count) items\n\(names)")
-        }
-        var y: CGFloat = 0
-        for start in stride(from: 0, to: cells.count, by: columns) {
-            let rowCells = Array(cells[start..<min(start+columns, cells.count)])
-            let rowHeight = tileHeight
-            for (offset, cell) in rowCells.enumerated() {
-                let rect = CGRect(x: CGFloat(offset)*(w+10), y: y, width: w, height: rowHeight)
-                // A closed assigned app's cell falls through to the held-slot branch below:
-                // its letter still launches it, but no tile names it until it's running.
-                if let target = cell.target, target.isRunning {
-                    placeRow(target, frame: rect, state: state, icons: icons, outline: cardLine, radius: 9, tile: true)
-                } else {
-                    let detail = detail(for: cell)
-                    let button = branchTiles[cell.address] ?? BranchTile(address: cell.address.uppercased(), detail: detail) { [weak self] in self?.onKey?(.prefix(cell.address),state.session) }
-                    branchTiles[cell.address] = button
-                    button.update(address: cell.address.uppercased(), detail: detail) { [weak self] in self?.onKey?(.prefix(cell.address),state.session) }
-                    button.onHover = { [weak self] in self?.hover(.branch(cell.address), session: state.session) }
-                    button.applyStyle(tokens,outline:cardLine,scale:settings.appearance.scale.factor,strong:settings.appearance.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
-                    button.navigationAction = .branch(cell.address)
-                    button.isEnabled = cell.descendants.contains(where: \.available); button.alphaValue = button.isEnabled ? 1 : 0.4; button.frame = rect
-                    if frameHighlight == .branch(cell.address) { button.highlight(tokens) }
-                    let help = cell.descendants.isEmpty ? nil : String(localized: "Press Return to open this group. Backspace returns to the previous level.")
-                    if button.accessibilityHelp() != help { button.setAccessibilityHelp(help) }
-                    let inventory = cell.descendants.map { $0.address.uppercased() + "  " + $0.title }.joined(separator: "\n")
-                    let tip = inventory.isEmpty ? detail : inventory
-                    if button.toolTip != tip { button.toolTip = tip }
-                    let spoken = cell.address.uppercased() + ", " + detail + (inventory.isEmpty ? "" : "\n" + inventory)
-                    if button.accessibilityLabel() != spoken { button.setAccessibilityLabel(spoken) }
-                    if button.accessibilityIdentifier() != "cell-\(cell.address)" { button.setAccessibilityIdentifier("cell-\(cell.address)") }
-                    attachToBody(button)
-                }
-            }
-            y += rowHeight + 10
-        }
-        branchTiles = branchTiles.filter { key, _ in cells.contains { $0.target == nil && $0.address == key } }
-        return grid(frameMatches.filter { $0.address.isEmpty },width:width,y:y,columns:columns,state:state,icons:icons,outline:cardLine)
-    }
     private func fold(_ state: SelectionState, width: CGFloat, icons: [UUID: NSImage]) -> CGFloat {
         // While searching, the spine lists only apps with a result and the right side follows
         // the highlighted result's app.
@@ -1736,57 +1665,6 @@ struct SwitcherDisplay: Equatable {
         // The spine and the open app's windows are two panes; a rule between them says so.
         frameRules.append((CGRect(x: spine-2, y: 0, width: 1, height: max(height, scroll.contentSize.height)), hairline))
         return height
-    }
-    private func relay(_ state: SelectionState, width: CGFloat, icons: [UUID: NSImage]) -> CGFloat {
-        let searching = state.query != nil, shown = searching ? frameMatches : frameDisplayTargets
-        if searching {
-            return grid(shown, width: width, y: 0, columns: max(1, Int(width/330)), state: state, icons: icons, outline: cardLine)
-        }
-        let current = shown.first { $0.id == state.focusHistory.current }
-        let previous = state.returnTarget.flatMap { target in shown.first { $0.id == target.id } }
-        // In compact previews each half-width card loses most of its title. Stack the pair
-        // as full-width rows there, keeping the same current → previous navigation order.
-        let stacked = width < 520 * settings.appearance.scale.factor
-        let w = stacked ? width : (width-14)/2
-        let pairHeight = stacked ? rowHeight : tileHeight
-        let pairStride = sectionHeight+pairHeight+14
-        // Enter's destination is the one card worth finding first, so it wears the accent.
-        let returnLine = NSColor(tokens.surface.mixed(with:tokens.selection,amount:0.55))
-        let pair: [Target?] = state.ordering == .stable ? [current, previous] : shown.prefix(2).map { Optional($0) }
-        for (index, target) in pair.enumerated() {
-            let x = stacked ? 0 : CGFloat(index)*(w+14)
-            let y = stacked ? CGFloat(index)*pairStride : 0
-            let caption: String
-            if state.ordering == .stable {
-                caption = index == 0 ? String(localized: "Current window") :
-                    previous == nil ? String(localized: "Return unavailable") : String(localized: "Previous · ↵")
-            } else {
-                caption = target?.id == current?.id ? String(localized: "Current window") :
-                    target?.id == previous?.id ? String(localized: "Previous · ↵") : state.ordering.title
-            }
-            label(caption, x: x, y: y, width: w, section: true)
-            let cardFrame = CGRect(x: x, y: y+sectionHeight, width: w, height: pairHeight)
-            if let target {
-                placeRow(target, frame: cardFrame, state: state, icons: icons, outline: target.id == previous?.id ? returnLine : cardLine, radius: 10, tile: !stacked)
-            } else {
-                let placeholder = Canvas(frame: cardFrame)
-                placeholder.fill = themeRowFill(tokens, card: true); placeholder.cornerRadius = 10; placeholder.outline = cardLine
-                placeholder.outlineWidth = settings.appearance.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 2 : 1
-                attachToBody(placeholder)
-                let message = searching ? String(localized: "Not in search results") :
-                    index == 0 ? String(localized: "No current window") : String(localized: "No previous window yet.")
-                let note = label(message, x: x+12, y: cardFrame.minY+max(8,(pairHeight-sectionHeight)/2), width: w-24)
-                note.textColor = NSColor(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? tokens.text : tokens.secondary)
-                note.frame.size.height = min(sectionHeight, pairHeight-16)
-            }
-        }
-        let pairBottom = (stacked ? pairStride : 0)+sectionHeight+pairHeight
-        let pairIDs = Set(pair.compactMap { $0?.id })
-        let rest = shown.filter { !pairIDs.contains($0.id) }
-        guard !rest.isEmpty else { return pairBottom }
-        let shelf = pairBottom+18
-        label(String(localized: "More · \(rest.count)"), x: 0, y: shelf, width: width, section: true)
-        return grid(rest, width: width, y: shelf+sectionHeight, columns: max(1, Int(width/330)), state: state, icons: icons, outline: cardLine)
     }
     func dismiss() {
         actionStatus = nil; pendingMenuAction = nil
@@ -2067,56 +1945,6 @@ private final class TargetRow: SessionButton {
         if fontsChanged || oldHeading != heading.stringValue || oldDetail != detail.stringValue || oldAddress != address.stringValue {
             needsLayout = true
         }
-    }
-}
-
-private final class BranchTile: SessionButton {
-    override var isFlipped: Bool { false }
-    private let addressLabel = makeKeyCapField()
-    private let detailLabel = NSTextField(wrappingLabelWithString: "")
-    private var scale: Double = 1
-    private var styledScale: Double?
-    init(address: String, detail: String, onPress: @escaping () -> Void) {
-        super.init(frame: .zero); self.onPress = onPress
-        title = ""; isBordered = false; wantsLayer = true
-        layer?.cornerRadius = 9; layer?.cornerCurve = .continuous; layer?.borderWidth = 1; layer?.borderColor = NSColor.separatorColor.cgColor
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        addressLabel.stringValue = address; addressLabel.font = keyCapFont(size: 14)
-        detailLabel.stringValue = detail; detailLabel.font = .systemFont(ofSize: 12); detailLabel.textColor = .secondaryLabelColor
-        detailLabel.maximumNumberOfLines = 3; detailLabel.lineBreakMode = .byTruncatingTail
-        addSubview(addressLabel); addSubview(detailLabel); target = self; action = #selector(press)
-        toolTip = address + " · " + detail
-    }
-    func update(address: String, detail: String, onPress: @escaping () -> Void) {
-        self.onPress = onPress
-        if addressLabel.stringValue != address { addressLabel.stringValue = address; needsLayout = true }
-        if detailLabel.stringValue != detail { detailLabel.stringValue = detail }
-    }
-    /// The same tint and outline a highlighted target row gets, so a branch reads as selected
-    /// in the theme's colour rather than the system accent.
-    func highlight(_ tokens: ThemeTokens) {
-        layer?.backgroundColor = NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)).cgColor
-        layer?.borderColor = NSColor(tokens.selection).cgColor
-    }
-    func applyStyle(_ tokens:ThemeTokens,outline:NSColor,scale:Double,strong:Bool) {
-        self.scale = scale
-        layer?.backgroundColor = themeRowFill(tokens, card: true).cgColor
-        // Neutral by default; the caller overrides to an accent border only for the
-        // actually-highlighted tile (see the `highlightedAction` check after this call),
-        // so unselected tiles no longer look pre-selected.
-        layer?.borderColor = outline.cgColor; layer?.borderWidth = strong ? 2 : 1
-        if styledScale != scale {
-            addressLabel.font = keyCapFont(size:14*scale); detailLabel.font = .systemFont(ofSize:12*scale)
-            styledScale = scale; needsLayout = true
-        }
-        styleKeyCap(addressLabel, tokens: tokens, strong: strong)
-        detailLabel.textColor = NSColor(tokens.secondary)
-    }
-    required init?(coder: NSCoder) { fatalError("Programmatic views only") }
-    override func layout() {
-        super.layout()
-        addressLabel.frame = CGRect(x: 12, y: bounds.height-12-24*scale, width: min(bounds.width-24,max(34,CGFloat(addressLabel.stringValue.count)*9*scale+14)), height: 24*scale)
-        detailLabel.frame = CGRect(x: 12, y: 10, width: bounds.width-24, height: max(20, bounds.height-28-24*scale))
     }
 }
 

@@ -25,18 +25,29 @@ final class TabnaxUITests: XCTestCase {
 }
 
 final class NativeSettingsUITests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
     /// Theme tiles are lazy and below the spotlight controls. Scroll the settings
     /// column before querying/clicking them, including after relaunch and resets.
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication, down: Bool = true) {
         app.activate()
         XCTAssertTrue(app.windows["settings"].waitForExistence(timeout: 5))
         let column = app.scrollViews.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }
+        func visible() -> Bool {
+            guard element.exists, element.isHittable, let viewport = column?.frame else { return false }
+            return element.frame.minY >= viewport.minY + 8 && element.frame.maxY <= viewport.maxY - 8
+        }
         for _ in 0..<18 {
-            if element.exists && element.isHittable, let viewport = column?.frame,
-               element.frame.minY >= viewport.minY + 8, element.frame.maxY <= viewport.maxY - 8 { return }
+            if visible() { return }
             column?.scroll(byDeltaX: 0, deltaY: down ? -240 : 240)
         }
-        XCTAssertTrue(element.exists && element.isHittable, "Could not reveal \(element.identifier)")
+        if !visible() {
+            let evidence = XCTAttachment(string: app.debugDescription)
+            evidence.lifetime = .keepAlways; add(evidence)
+        }
+        XCTAssertTrue(visible(), "Could not fully reveal \(element.identifier) in the settings viewport")
     }
     @MainActor func testCompactDraftValidationAndActionsSurviveEveryTab() {
         let app = XCUIApplication()
@@ -51,7 +62,7 @@ final class NativeSettingsUITests: XCTestCase {
             XCTAssertTrue(tab.isHittable); tab.click()
             XCTAssertTrue(apply.isHittable)
             XCTAssertTrue(apply.isEnabled)
-            XCTAssertTrue(app.buttons["Discard"].isHittable)
+            XCTAssertTrue(app.buttons["discard-labels"].isHittable)
             if pane == 2 || pane == 3 { XCTAssertFalse(app.popUpButtons["display-mode"].isEnabled) }
         }
         alphabet.click(); alphabet.typeKey("a",modifierFlags:.command); alphabet.typeText("ABC")
@@ -59,7 +70,7 @@ final class NativeSettingsUITests: XCTestCase {
         XCTAssertTrue((app.staticTexts["selection-error"].value as? String ?? "").contains("6–26"))
         app.buttons["settings-pane-5"].click()
         XCTAssertFalse(apply.isEnabled)
-        app.buttons["Discard"].click()
+        app.buttons["discard-labels"].click()
         XCTAssertFalse(apply.exists)
         app.buttons["settings-pane-1"].click()
         XCTAssertEqual(alphabet.value as? String,"JKLUIONMHP")
@@ -99,13 +110,13 @@ final class NativeSettingsUITests: XCTestCase {
     @MainActor func testCommandTabShortcutChoiceRecordingAndPersistence() {
         let app = XCUIApplication()
         app.launchArguments = ["--settings","--test-domain","pl.tabnax.tests.\(UUID())"]; app.launch()
-        let commandTab = app.buttons["Use ⌘ Tab"]
+        let commandTab = app.buttons["use-command-tab"]
         XCTAssertTrue(commandTab.waitForExistence(timeout:5)); commandTab.click()
         XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String,"⌘ Tab")
         app.terminate(); app.launch()
         XCTAssertTrue(app.staticTexts["activation-shortcut"].waitForExistence(timeout:5))
         XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String,"⌘ Tab")
-        app.buttons["Use ⌃⌥ Space"].click()
+        app.buttons["use-chord"].click()
         XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String,"⌃⌥ Space")
         let recorder = app.buttons["record-shortcut"]
         recorder.click(); app.staticTexts["activation-shortcut"].typeKey("k",modifierFlags:[.control,.shift])
@@ -143,7 +154,7 @@ final class NativeSettingsUITests: XCTestCase {
         app.buttons["settings-pane-5"].click()
         XCTAssertEqual((app.checkBoxes["app-shortcuts-enabled"].value as? NSNumber)?.intValue,1)
         app.checkBoxes["app-shortcuts-enabled"].click()
-        app.buttons["settings-pane-1"].click(); app.buttons["Discard"].click()
+        app.buttons["settings-pane-1"].click(); app.buttons["discard-labels"].click()
         app.buttons["settings-pane-5"].click()
         XCTAssertEqual((app.checkBoxes["app-shortcuts-enabled"].value as? NSNumber)?.intValue,1)
         app.terminate()
@@ -155,7 +166,7 @@ extension NativeSettingsUITests {
         let app = XCUIApplication(); let domain = "pl.tabnax.tests.\(UUID())"
         app.launchArguments = ["--settings","--pane","2","--test-domain",domain]; app.launch()
         XCTAssertTrue(app.buttons["anchor-topLeft"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Lattice","Fold","Relay"] {
+        for mode in ["Shore","Beacons","Canopy","Fold"] {
             chooseMode(mode,in:app)
             app.buttons["anchor-topLeft"].click()
             XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Top left"),mode)
@@ -172,21 +183,23 @@ extension NativeSettingsUITests {
         XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Bottom right"))
         reveal(app.buttons["position-reset"],in:app)
         app.buttons["position-reset"].click()
-        XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Middle right"))
+        XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Center"))
         XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("24 pt"))
         chooseMode("Shore",in:app)
         XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Top left"))
         app.terminate()
     }
-    @MainActor func testRealSwitcherShowsWindowsAndAppsAsPeers() {
+    @MainActor func testRealSwitcherShowsWindowsWithoutRepeatingTheirApps() {
         let app = XCUIApplication(); app.launchArguments = ["--demo","--mode","shore","--test-domain","pl.tabnax.tests.\(UUID())"]; app.launch()
         XCTAssertTrue(app.buttons["target-j"].waitForExistence(timeout:5))
+        let xcode = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'target-' AND label CONTAINS 'Xcode'"))
+        XCTAssertEqual(xcode.count,2,"Two Xcode windows, and no third row for Xcode itself")
         app.terminate()
     }
-    @MainActor func testSixModeBrowserTabPreviews() {
+    @MainActor func testEveryModeBrowserTabPreviews() {
         let app = XCUIApplication(); app.launchArguments = ["--settings","--pane","3","--test-domain","pl.tabnax.tests.\(UUID().uuidString)"]; app.launch()
         XCTAssertTrue(app.popUpButtons["display-mode"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Lattice","Fold","Relay"] {
+        for mode in ["Shore","Beacons","Canopy","Fold"] {
             chooseMode(mode,in:app)
             // Search uses the actual native layout and exposes real sample browser
             // tabs even when the direct view starts on a different app/overflow branch.
@@ -242,7 +255,7 @@ extension NativeSettingsUITests {
         XCTAssertEqual((app.checkBoxes["launch-closed-apps"].value as? NSNumber)?.intValue,1)
         XCTAssertFalse(app.buttons["target-t"].exists, "Closed assigned apps stay hidden while their letters remain available.")
         app.checkBoxes["launch-closed-apps"].click(); XCTAssertFalse(app.buttons["target-t"].exists)
-        app.buttons["Discard"].click(); XCTAssertFalse(app.buttons["target-t"].exists, "Closed assigned apps stay hidden while their letters remain available.")
+        app.buttons["discard-labels"].click(); XCTAssertFalse(app.buttons["target-t"].exists, "Closed assigned apps stay hidden while their letters remain available.")
         app.checkBoxes["app-shortcuts-enabled"].click(); app.buttons["apply-labels"].click()
         XCTAssertFalse(app.buttons["add-app-assignment"].isEnabled)
         XCTAssertTrue(app.menuButtons["app-letter-com.apple.TextEdit"].exists)
@@ -275,7 +288,7 @@ extension NativeSettingsUITests {
         enabled.click()
         XCTAssertEqual((app.checkBoxes["browser-zen"].value as? NSNumber)?.intValue,0)
         XCTAssertEqual(range.value as? String,"Active browser window")
-        app.buttons["Restore defaults…"].click(); app.sheets.buttons["Restore defaults"].click()
+        app.buttons["restore-defaults"].click(); app.sheets.buttons["Restore defaults"].click()
         XCTAssertEqual(range.value as? String,"All included browsers")
         XCTAssertFalse(app.checkBoxes["browser-arc"].isEnabled)
         app.terminate()
@@ -301,7 +314,7 @@ extension NativeSettingsUITests {
         XCTAssertEqual((appearance["Dark"].value as? NSNumber)?.intValue,1)
         reveal(appearance["Light"], in: app, down: false)
         appearance["Light"].click()
-        app.buttons["Restore defaults…"].click(); app.sheets.buttons["Restore defaults"].click()
+        app.buttons["restore-defaults"].click(); app.sheets.buttons["Restore defaults"].click()
         reveal(app.buttons["theme-graphite"], in: app)
         XCTAssertEqual(app.buttons["theme-graphite"].value as? String,"Selected")
         XCTAssertEqual((appearance["System"].value as? NSNumber)?.intValue,1)
@@ -319,7 +332,7 @@ extension TabnaxUITests {
         searchButton.click()
         let search = app.searchFields["switcher-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 3)); search.typeText("Review")
-        XCTAssertTrue(app.buttons["target-po"].exists)
+        XCTAssertTrue(app.buttons["target-h"].exists)
         searchButton.click()
         XCTAssertFalse(search.exists)
         app.typeText("p")
@@ -334,7 +347,7 @@ extension TabnaxUITests {
 
 extension TabnaxUITests {
     @MainActor func testWindowActionsMenuAndSearchInEveryMode() {
-        for mode in ["shore", "beacons", "canopy", "lattice", "fold", "relay"] {
+        for mode in ["shore", "beacons", "canopy", "fold"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch()
@@ -387,7 +400,7 @@ extension NativeSettingsUITests {
 
 extension TabnaxUITests {
     @MainActor func testFuzzyRankingAndEnterSelectTheVisibleResultInEveryMode() {
-        for mode in ["shore", "beacons", "canopy", "lattice", "fold", "relay"] {
+        for mode in ["shore", "beacons", "canopy", "fold"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--search-fixture", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()
@@ -399,7 +412,7 @@ extension TabnaxUITests {
             search.typeKey(.return, modifierFlags: [])
             XCTAssertTrue(search.exists, "Enter must not select an invisible closed-app result")
             search.typeKey("a", modifierFlags: .command); search.typeText("rc")
-            let exactID = ["canopy", "fold"].contains(mode) ? "target-uj" : "target-i"
+            let exactID = ["canopy", "fold"].contains(mode) ? "target-kj" : "target-l"
             let exact = app.buttons[exactID]
             XCTAssertTrue(exact.waitForExistence(timeout: 3), mode)
             XCTAssertEqual(exact.value as? String, "Selected", mode)
@@ -525,8 +538,8 @@ extension NativeSettingsUITests {
         app.launch()
         let picker = app.popUpButtons["traversal-order"]
         reveal(picker, in: app)
-        XCTAssertEqual(picker.value as? String, "Stable")
-        for title in ["Most recently used", "Alphabetical", "Window state"] {
+        XCTAssertEqual(picker.value as? String, "Most recently used")
+        for title in ["Stable", "Alphabetical", "Window state"] {
             picker.click()
             let choice = app.menuItems.matching(identifier: title).allElementsBoundByIndex.first { $0.isHittable }
             XCTAssertNotNil(choice); choice?.click()
@@ -534,11 +547,11 @@ extension NativeSettingsUITests {
             app.terminate(); app.launch(); reveal(picker, in: app)
             XCTAssertEqual(picker.value as? String, title)
         }
-        app.buttons["Restore defaults…"].click(); app.sheets.buttons["Restore defaults"].click()
+        app.buttons["restore-defaults"].click(); app.sheets.buttons["Restore defaults"].click()
         reveal(picker, in: app)
-        XCTAssertEqual(picker.value as? String, "Stable")
+        XCTAssertEqual(picker.value as? String, "Most recently used")
         app.terminate(); app.launch(); reveal(picker, in: app)
-        XCTAssertEqual(picker.value as? String, "Stable")
+        XCTAssertEqual(picker.value as? String, "Most recently used")
         app.terminate()
     }
 }
@@ -547,7 +560,7 @@ extension TabnaxUITests {
     @MainActor func testOrderedSearchCyclesAndSelectsInEveryMode() {
         // This isolated fixture has Alpha's "Really cool notes" after "Remote
         // configuration" in catalogue order. Alphabetical order reverses the tie.
-        for mode in ["shore", "beacons", "canopy", "lattice", "fold", "relay"] {
+        for mode in ["shore", "beacons", "canopy", "fold"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--search-fixture", "--order", "alphabetical", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()
@@ -556,13 +569,8 @@ extension TabnaxUITests {
             let search = app.searchFields["switcher-search"]
             XCTAssertTrue(search.waitForExistence(timeout: 3)); search.click(); search.typeText("Alpha")
             let grouped = ["canopy", "fold"].contains(mode)
-            let appRow = app.buttons["target-j"]
-            if !grouped {
-                XCTAssertEqual(appRow.value as? String, "Selected")
-                search.typeKey(.downArrow, modifierFlags: [])
-            }
-            let first = app.buttons[grouped ? "target-jk" : "target-l"]
-            let second = app.buttons[grouped ? "target-jj" : "target-k"]
+            let first = app.buttons[grouped ? "target-jk" : "target-k"]
+            let second = app.buttons[grouped ? "target-jj" : "target-j"]
             XCTAssertTrue(first.waitForExistence(timeout: 3)); XCTAssertTrue(first.label.contains("Really cool notes"))
             XCTAssertEqual(first.value as? String, "Selected")
             search.typeKey(.downArrow, modifierFlags: [])
@@ -582,14 +590,17 @@ extension NativeSettingsUITests {
     @MainActor func testSearchShortcutOptInRecordingValidationPersistenceAndReset() {
         let app = XCUIApplication()
         app.launchArguments = ["--settings","--test-domain","pl.tabnax.tests.\(UUID())"]; app.launch()
+        let mainChord = app.buttons["use-chord"]
+        reveal(mainChord, in: app); mainChord.click()
+        XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String, "⌃⌥ Space")
         let enabled = app.checkBoxes["search-shortcut-enabled"], record = app.buttons["record-search-shortcut"]
         reveal(enabled,in:app); XCTAssertEqual((enabled.value as? NSNumber)?.intValue,0); enabled.click()
         XCTAssertEqual((enabled.value as? NSNumber)?.intValue,1)
         reveal(record,in:app); record.click()
         app.typeKey("k",modifierFlags:.shift)
-        XCTAssertTrue(app.staticTexts["search-shortcut-recording-hint"].exists)
+        XCTAssertTrue(app.staticTexts["search-shortcut-recording-hint"].waitForExistence(timeout: 3))
         app.typeKey(.space,modifierFlags:[.control,.option])
-        XCTAssertTrue(app.staticTexts["search-shortcut-recording-hint"].exists, "Conflicting main chord must not be saved")
+        XCTAssertTrue(app.staticTexts["search-shortcut-recording-hint"].waitForExistence(timeout: 3), "Conflicting main chord must not be saved")
         app.typeKey("k",modifierFlags:[.control,.shift])
         XCTAssertEqual(app.staticTexts["search-activation-shortcut"].value as? String,"⌃⇧ K")
         record.click(); app.typeKey(.escape,modifierFlags:[])
@@ -604,6 +615,8 @@ extension NativeSettingsUITests {
         app.terminate(); app.launch(); reveal(enabled,in:app)
         XCTAssertEqual((enabled.value as? NSNumber)?.intValue,0)
         reveal(app.staticTexts["activation-shortcut"],in:app,down:false)
+        XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String,"⌃⌥ Space", "Search edits must preserve the selected main shortcut")
+        app.buttons["use-command-tab"].click()
         XCTAssertEqual(app.staticTexts["activation-shortcut"].value as? String,"⌘ Tab")
         app.terminate()
     }
@@ -612,7 +625,7 @@ extension NativeSettingsUITests {
 extension TabnaxUITests {
     @MainActor func testSearchShortcutImmediateTypingRepeatAndEscapeInEveryLayoutAndPath() {
         for fallback in [false,true] {
-            for mode in ["shore","beacons","canopy","lattice","fold","relay"] {
+            for mode in ["shore","beacons","canopy","fold"] {
                 let app = XCUIApplication()
                 app.launchArguments = ["--demo","--mode",mode,"--test-search-shortcut","--test-domain","pl.tabnax.tests.\(UUID())"] + (fallback ? ["--test-fallback"] : [])
                 app.launch(); app.activate()
@@ -658,7 +671,7 @@ extension NativeSettingsUITests {
 }
 extension TabnaxUITests {
     @MainActor func testSimultaneousSearchTypingMenusAndSelectionAcrossConnectedDisplays() throws {
-        for mode in ["shore","beacons","canopy","lattice","fold","relay"] {
+        for mode in ["shore","beacons","canopy","fold"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo","--mode",mode,"--test-search-shortcut","--all-displays","--test-domain","pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()

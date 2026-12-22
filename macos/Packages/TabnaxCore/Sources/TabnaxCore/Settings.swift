@@ -70,7 +70,7 @@ public struct Placement: Codable, Equatable, Sendable {
     public init() {}
     public static func defaults(for mode: DisplayMode) -> Self {
         var p = Self()
-        p.anchor = switch mode { case .shore, .relay: .middleRight; case .beacons: .bottomCenter; case .canopy: .topCenter; case .lattice, .fold: .center }
+        p.anchor = switch mode { case .shore: .middleRight; case .beacons: .bottomCenter; case .canopy: .topCenter; case .fold: .center }
         return p
     }
     public func frame(size: CGSize, visible: CGRect) -> CGRect {
@@ -245,7 +245,8 @@ public struct SettingsDocument: Codable, Equatable, Sendable {
     public var moveCursorToSelectedWindow = false
     public var windowActionsEnabled = true
     public var rememberSearchChoices = false
-    public var traversalOrder: TraversalOrder = .stable
+    /// New settings start like Command–Tab. Documents saved before this choice existed stay stable.
+    public var traversalOrder: TraversalOrder = .recent
     public var exclusions = ExclusionPreferences()
     public var includeMinimized = true
     public var includeHidden = true
@@ -265,7 +266,13 @@ public struct SettingsDocument: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        mode = try values.decode(DisplayMode.self, forKey: .mode)
+        // A retired layout moves to its replacement; a name from a newer version still fails,
+        // so its document is preserved instead of being overwritten.
+        let savedMode = try values.decode(String.self, forKey: .mode)
+        guard let known = DisplayMode(saved: savedMode) else {
+            throw DecodingError.dataCorruptedError(forKey: .mode, in: values, debugDescription: "Unknown layout \(savedMode)")
+        }
+        mode = known
         selection = try values.decode(SelectionPreferences.self, forKey: .selection)
         activation = try values.decode(ActivationPreferences.self, forKey: .activation)
         searchActivation = (try? values.decodeIfPresent(SearchActivationPreferences.self, forKey: .searchActivation)) ?? .init()

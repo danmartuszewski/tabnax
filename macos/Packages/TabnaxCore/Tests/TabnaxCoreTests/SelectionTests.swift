@@ -95,7 +95,8 @@ private func fixture(_ count: Int = 10) throws -> [Target] {
             return window
         }
         let restored = labels.map(.init(windows: moved, apps: [app]))
-        #expect(labels.pool.allocatedCount == allocations)
+        // Windowless for a moment, the app needs a letter of its own; it takes one, once.
+        #expect(labels.pool.allocatedCount == allocations + 1)
         for window in restored.windows {
             let before = try #require(original.windows.first { $0.id == window.id })
             #expect(!window.address.isEmpty && window.address == before.address)

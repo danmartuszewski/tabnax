@@ -170,7 +170,7 @@ final class RendererPerformanceTests: XCTestCase {
                     var group: NSView?
                     if mode == .fold {
                         group = descendants(presenter.embeddedView).first { $0.accessibilityIdentifier() == "family-i" }
-                    } else if mode != .canopy { group = try row("i", in: presenter) }
+                    }
                     if let group {
                         XCTAssertFalse(try badge(in: group).isHidden)
                         XCTAssertTrue(group.accessibilityLabel()?.contains("Contains minimized windows") == true)
@@ -295,13 +295,6 @@ final class RendererPerformanceTests: XCTestCase {
         XCTAssertTrue(try row("ij", in: presenter) === original)
         XCTAssertNotEqual(try XCTUnwrap(heading.textColor).rgb.hex, lightColor)
 
-        state.configure(mode: .lattice)
-        presenter.present(state, icons: [:], status: "")
-        presenter.embeddedView.layoutSubtreeIfNeeded()
-        XCTAssertTrue(try row("j", in: presenter) === original)
-        XCTAssertGreaterThan(original.frame.height, listHeight)
-        XCTAssertLessThan(heading.frame.minX, listTextX)
-
         state.configure(mode: .canopy)
         presenter.present(state, icons: [:], status: "")
         presenter.embeddedView.layoutSubtreeIfNeeded()
@@ -331,9 +324,9 @@ final class RendererPerformanceTests: XCTestCase {
     @MainActor func testHiddenPreparationPreservesRetainedSelectionAndCardStyling() async throws {
         var snapshot = fixture()
         let presenter = presenter(); presenter.previewOnly = true
-        presenter.settings.mode = .lattice
+        presenter.settings.mode = .beacons
         defer { presenter.dismiss() }
-        let state = opened(snapshot, mode: .lattice)
+        let state = opened(snapshot, mode: .beacons)
         presenter.present(state, icons: [:], status: "")
         let selected = try row("k", in: presenter)
         XCTAssertEqual(selected.accessibilityValue() as? String, "Selected")
@@ -381,11 +374,11 @@ final class RendererPerformanceTests: XCTestCase {
         let pending = try XCTUnwrap(presenter.prepare(snapshot, icons: [:]))
         snapshot.windows[0].title = "Queued title"
         _ = presenter.prepare(snapshot, icons: [:])
-        presenter.settings.mode = .lattice
+        presenter.settings.mode = .beacons
         XCTAssertTrue(pending.isCancelled)
         await pending.value
         await presenter.prepare(snapshot, icons: [:])?.value
-        presenter.present(opened(snapshot, mode: .lattice), icons: [:], status: "")
+        presenter.present(opened(snapshot, mode: .beacons), icons: [:], status: "")
         XCTAssertNotNil(try field("Queued title", in: row("j", in: presenter)))
     }
 }

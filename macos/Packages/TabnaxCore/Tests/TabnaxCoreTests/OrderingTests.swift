@@ -34,7 +34,7 @@ private func orderingFixture() -> CatalogueSnapshot {
 
 @Test func groupedOrderUsesBestChildAndTabsKeepTheirRealOwner() {
     let s = orderingFixture(), w = s.windows
-    for mode in [DisplayMode.shore, .canopy, .fold, .lattice] {
+    for mode in [DisplayMode.shore, .canopy, .fold] {
         var state = SelectionState(); state.configure(mode: mode); state.configure(ordering: .recent); state.update(s); state.open()
         let children = state.displayTargets.filter { $0.id.window != nil }
         if mode != .fold { #expect(children.map(\.id) == [w[1], w[3], w[2], w[0], s.tabs[0]].map(\.id)) }
@@ -68,7 +68,7 @@ private func orderingFixture() -> CatalogueSnapshot {
                 if case .target(let id) = item.action {
                     #expect(chosen.commitHighlight() == .selected(id))
                     chosen = state
-                    #expect(chosen.handle(.enter) == .selected(mode == .relay ? s.history.previous! : id))
+                    #expect(chosen.handle(.enter) == .selected(id))
                 } else {
                     #expect(chosen.handle(.enter) == .changed)
                     for child in chosen.navigationItems {
@@ -92,7 +92,7 @@ private func orderingFixture() -> CatalogueSnapshot {
     for mode in DisplayMode.allCases {
         for order in TraversalOrder.allCases {
             var state = SelectionState(); state.configure(mode: mode); state.configure(ordering: order); state.update(original); state.open()
-            let ids = state.targets.map(\.id), items = state.navigationItems, cells = state.latticeCells.map(\.address)
+            let ids = state.targets.map(\.id), items = state.navigationItems
             let addresses = state.targets.map(\.address), history = state.focusHistory
             var latest = original
             latest.windows.reverse(); latest.apps.reverse()
@@ -101,7 +101,7 @@ private func orderingFixture() -> CatalogueSnapshot {
             latest.windows.append(Target(id: .init(process: UUID(), window: UUID()), app: "New", title: "New", address: "h"))
             state.update(state.snapshot.reconcilingLive(latest))
             #expect(state.targets.map(\.id) == ids); #expect(state.targets.map(\.address) == addresses)
-            #expect(state.navigationItems == items); #expect(state.latticeCells.map(\.address) == cells)
+            #expect(state.navigationItems == items)
             #expect(state.focusHistory == history)
             state.configure(ordering: order == .stable ? .recent : .stable)
             #expect(state.ordering == order)
@@ -117,23 +117,6 @@ private func orderingFixture() -> CatalogueSnapshot {
             #expect(state.focusHistory == latest.history)
             #expect(state.targets.contains { $0.id == latest.windows.last?.id })
         }
-    }
-}
-
-@Test func latticeSharedOverflowRemainsAfterAppCellsAndFrozenAfterExclusions() {
-    var s = orderingFixture()
-    s.windows[0].address = "pj"; s.windows[1].address = "pk"
-    s.allocated = Set((s.windows + s.apps + s.tabs).map(\.address))
-    for order in TraversalOrder.allCases {
-        var state = SelectionState(); state.configure(mode: .lattice); state.configure(ordering: order); state.update(s); state.open()
-        let cells = state.latticeCells.map(\.address)
-        #expect(cells.firstIndex(of: "p")! > cells.firstIndex(of: "l")!)
-        var latest = s; latest.suppressedIDs = [s.windows[0].id]
-        state.update(state.snapshot.reconcilingLive(latest))
-        #expect(state.latticeCells.map(\.address) == cells)
-        _ = state.handle(.prefix("p"))
-        #expect(state.navigationItems.map(\.action) == [.target(s.windows[1].id)])
-        #expect(state.handle(.enter) == .selected(s.windows[1].id))
     }
 }
 
@@ -155,7 +138,7 @@ private func orderingFixture() -> CatalogueSnapshot {
 
 @Test func orderingPreferenceIsBackwardCompatibleAndMalformedValuesFallBack() throws {
     let encoder = JSONEncoder(), decoder = JSONDecoder()
-    #expect(SettingsDocument().traversalOrder == .stable)
+    #expect(SettingsDocument().traversalOrder == .recent)
     for order in TraversalOrder.allCases {
         var settings = SettingsDocument(); settings.traversalOrder = order
         #expect(try decoder.decode(SettingsDocument.self, from: encoder.encode(settings)).traversalOrder == order)

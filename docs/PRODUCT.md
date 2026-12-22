@@ -8,7 +8,7 @@ Working across a busy Mac means remembering where something is: which app, which
 
 ## The product in one sentence
 
-A native macOS window and browser-tab switcher with stable letters, persistent app shortcuts, and six ways to see your workspace.
+A native macOS window and browser-tab switcher with stable letters, persistent app shortcuts, and four ways to see your workspace.
 
 It is built for people who move repeatedly between editors, browsers, documents, and communication tools. Keyboard addresses support direct selection; search and optional mouse controls support discovery when a destination is unfamiliar.
 
@@ -22,7 +22,7 @@ It is built for people who move repeatedly between editors, browsers, documents,
 | Windows | Exact AX identities, normal/minimized targets, restore on selection, Option restore, minimized badges. |
 | Apps | Running app targets, persistent app letters, optional launch of closed assigned apps, normal Command-Q quit request. |
 | Tabs | Approved Arc/Chrome/Edge/Brave adapters, Firefox/Zen/Safari companions, browser inclusion/ranges, private-tab exclusion. |
-| Layouts | Shore, Beacons, Canopy, Lattice, Fold, Relay. All support windows, tabs, assigned app launching, and explicit search. |
+| Layouts | Shore, Beacons, Canopy, Fold. All support windows, tabs, assigned app launching, and explicit search. |
 | Mouse | Off, click selection, or click + wheel highlighting; wheel movement never commits. |
 | Placement | Shared display choice, per-layout nine-point anchor/inset, bounded placement frozen when opening. |
 | Appearance | Graphite, Tabnax, Sage, Iris, Frosted Glass, macOS Glass; light/dark/system; per-theme colors; readable keys; larger labels and stronger outlines. |
@@ -32,16 +32,14 @@ It is built for people who move repeatedly between editors, browsers, documents,
 
 Detailed interactions and caveats live in the [native guide](../macos/README.md).
 
-## Six ways to switch
+## Four ways to switch
 
 | Mode | Presentation | Best suited to |
 | --- | --- | --- |
-| Shore | A narrow, direct-address list. | A compact view that is easy to scan. |
+| Shore | A narrow, direct-address list, most recently used first by default. | Everyday switching, and returning to the previous window. |
 | Beacons | Window-adjacent plaques plus a fallback bank. | The spatial desktop you already recognize. |
 | Canopy | Columns organized by app. | Related windows and tabs together. |
-| Lattice | Address tiles grouped by app in a grid. | Browsing an app’s windows and tabs together. |
 | Fold | App prefix followed by a child letter. | App families with a compact initial view. |
-| Relay | Current/previous window pair and direct shelf. | Repeatedly returning between two windows. |
 
 ![Native Canopy layout](../website/assets/native/mode-canopy.png)
 
@@ -51,7 +49,7 @@ Detailed interactions and caveats live in the [native guide](../macos/README.md)
 2. Select Shore and type a visible address. Explain that the browser demo simulates selection.
 3. Switch to Fold or Canopy to show app/child addresses; try slash search for a title or browser context.
 4. Show fixed app letters and a simulated closed-app launch. Restore a minimized sample window.
-5. Try Relay, then another theme and dark appearance.
+5. Try another theme and dark appearance.
 6. Open a native layout image and the settings gallery. These are actual own-view exports; the interactive playground is HTML.
 7. Open the build guide. Explain development setup and browser approval requirements.
 

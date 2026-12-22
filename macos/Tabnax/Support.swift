@@ -5,6 +5,32 @@ import os
 import Combine
 import ServiceManagement
 import CoreServices
+import CryptoKit
+import Darwin
+
+/// Keep the inode and descriptor alive across the whole app session. Removing
+/// the file on exit would allow a competing process to lock a different inode.
+final class InstanceLease {
+    private let descriptor: Int32
+    private init(_ descriptor: Int32) { self.descriptor = descriptor }
+    static func waitForExit(of pid: pid_t, timeout: TimeInterval = 5) -> Bool {
+        guard pid > 0, pid != getpid() else { return false }
+        let deadline = Date().addingTimeInterval(timeout)
+        while kill(pid, 0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        return kill(pid, 0) == -1 && errno == ESRCH
+    }
+    static func acquire(at url: URL) throws -> InstanceLease? {
+        let descriptor = Darwin.open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let error = errno; Darwin.close(descriptor)
+            if error == EWOULDBLOCK || error == EAGAIN { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+        return InstanceLease(descriptor)
+    }
+    deinit { flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
+}
 
 /// The system owns login-item state; the saved preference records successful requests.
 @MainActor struct LoginItemService {
@@ -121,7 +147,7 @@ struct Shortcut: Sendable, Equatable {
             do { value = try JSONDecoder().decode(SettingsDocument.self,from:data).validated() }
             catch { loadError = error.localizedDescription; readOnly = true }
         } else {
-            value.mode = DisplayMode(rawValue:defaults.string(forKey:"displayMode") ?? "") ?? .shore
+            value.mode = DisplayMode(saved:defaults.string(forKey:"displayMode") ?? "") ?? .shore
             if let saved = defaults.string(forKey:"alphabet"), (try? AddressBook(alphabet:saved)) != nil {
                 value.selection.alphabet = saved
                 let hand = [HandPreset.right,.left,.both].first { $0.alphabet == saved }
@@ -221,4 +247,126 @@ func axValue(_ element: AXUIElement, _ attribute: String) -> (AXError, CFTypeRef
 func axElement(_ value: CFTypeRef?) -> AXUIElement? {
     guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return unsafeDowncast(value, to: AXUIElement.self)
+}
+
+
+struct CapturedDiagnostics: Codable, Sendable {
+    var text: String
+    var status: String
+    var truncated: Bool
+}
+struct DiagnosticCrash: Codable, Sendable {
+    var filename: String
+    var content: String
+    var truncated: Bool
+}
+struct DiagnosticReport: Codable, Sendable {
+    var schemaVersion = 1
+    var collectedAt: String
+    var bundleID: String
+    var version: String
+    var build: String
+    var os: String
+    var architecture: String
+    var executableSHA256: String
+    var log: CapturedDiagnostics
+    var crashes: [DiagnosticCrash]
+    var crashCollectionStatus: String
+    func write(to url: URL) throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+}
+
+enum Diagnostics {
+    /// Run on the utility lane for GUI export. File-backed output prevents a full
+    /// pipe from blocking the collector; retain only the newest bounded excerpt.
+    static func capture(_ executable: URL, arguments: [String], timeout: TimeInterval = 10,
+                        limit: Int = 1_048_576) -> CapturedDiagnostics {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tabnax-diagnostics-\(UUID()).log")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            let process = Process(); process.executableURL = executable; process.arguments = arguments
+            process.standardOutput = output; process.standardError = output
+            try process.run()
+            let deadline = Date().addingTimeInterval(timeout)
+            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            let timedOut = process.isRunning
+            if timedOut {
+                process.terminate()
+                let grace = Date().addingTimeInterval(0.25)
+                while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.02) }
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+            process.waitUntilExit()
+            let input = try FileHandle(forReadingFrom: file)
+            defer { try? input.close() }
+            let length = try input.seekToEnd(), maximum = UInt64(max(1, limit))
+            try input.seek(toOffset: length > maximum ? length - maximum : 0)
+            let data = try input.read(upToCount: Int(maximum)) ?? Data()
+            return CapturedDiagnostics(text: String(decoding: data, as: UTF8.self),
+                                       status: timedOut ? "timed out" : process.terminationStatus == 0 ? "complete" : "exit \(process.terminationStatus)",
+                                       truncated: length > maximum)
+        } catch {
+            return CapturedDiagnostics(text: error.localizedDescription, status: "unavailable", truncated: false)
+        }
+    }
+
+    static func report(log: CapturedDiagnostics, crashDirectory: URL, bundle: Bundle = .main) -> DiagnosticReport {
+        var crashes: [DiagnosticCrash] = [], crashStatus = "complete"
+        do {
+            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+            let files = try FileManager.default.contentsOfDirectory(at: crashDirectory, includingPropertiesForKeys: Array(keys))
+                .filter { $0.lastPathComponent.hasPrefix("Tabnax-") && $0.pathExtension == "ips" }
+                .compactMap { url -> (URL, URLResourceValues)? in
+                    guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
+                          values.isSymbolicLink != true else { return nil }
+                    return (url, values)
+                }
+                .sorted { ($0.1.contentModificationDate ?? .distantPast) > ($1.1.contentModificationDate ?? .distantPast) }
+            for (url, values) in files.prefix(5) {
+                let input = try FileHandle(forReadingFrom: url)
+                defer { try? input.close() }
+                let data = try input.read(upToCount: 1_048_576) ?? Data()
+                crashes.append(DiagnosticCrash(filename: url.lastPathComponent, content: String(decoding: data, as: UTF8.self),
+                                               truncated: (values.fileSize ?? 0) > data.count))
+            }
+            if files.count > 5 { crashStatus = "newest 5 of \(files.count) reports" }
+        } catch { crashStatus = "unavailable: \(error.localizedDescription)" }
+        let executable = bundle.executableURL.flatMap { try? Data(contentsOf: $0) }
+        let hash = executable.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? "unavailable"
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "x86_64"
+        #endif
+        return DiagnosticReport(collectedAt: ISO8601DateFormatter().string(from: Date()),
+                                bundleID: bundle.bundleIdentifier ?? "unknown",
+                                version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+                                build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+                                os: Foundation.ProcessInfo.processInfo.operatingSystemVersionString,
+                                architecture: architecture, executableSHA256: hash, log: log, crashes: crashes,
+                                crashCollectionStatus: crashStatus)
+    }
+
+    static func collect() -> DiagnosticReport {
+        let log = capture(URL(fileURLWithPath: "/usr/bin/log"), arguments: ["show", "--last", "1d", "--info", "--style", "compact",
+                          "--predicate", "subsystem == 'pl.tabnax.Tabnax'"])
+        return report(log: log, crashDirectory: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true))
+    }
+
+    static func export(to url: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .utility).async {
+                do { try collect().write(to: url); continuation.resume() }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
 }
