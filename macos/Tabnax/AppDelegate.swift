@@ -301,6 +301,10 @@ import UniformTypeIdentifiers
             guard let self else { return }
             if demo { demoEffect(demoState.select(id)) } else { input.choose(id,session:session) }
         }
+        presenter.onColumns = { [weak self] columns in
+            guard let self else { return }
+            demoState.gridColumns = columns; input.configureColumns(columns)
+        }
         presenter.onKey = { [weak self] key, session in
             guard let self else { return }
             if demo { demoEffect(demoState.handle(key)) } else { input.key(key,session:session) }
@@ -565,7 +569,7 @@ import UniformTypeIdentifiers
     }
     @objc private func openSwitcher() {
         if demo { loadDemo(); return }
-        guard AXIsProcessTrusted() else { showSettings(nil); return }
+        guard AXIsProcessTrusted() else { showAccessibilitySettings(); return }
         input.open()
     }
     @objc private func refresh() { catalogue.refresh(); browsers?.refresh() }

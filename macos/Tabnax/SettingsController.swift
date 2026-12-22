@@ -7,23 +7,23 @@ import UniformTypeIdentifiers
 import TabnaxCore
 
 enum SettingsPane: Int, CaseIterable, Identifiable {
-    // Keep existing render/test IDs stable while placing Apps beside Letters.
-    case general = 0, letters = 1, apps = 5, exclusions = 6, position = 2, appearance = 3, browsers = 4
+    // Source order is tab order; raw values are stable render/test IDs.
+    case general = 0, position = 2, appearance = 3, letters = 1, apps = 5, exclusions = 6, browsers = 4
     var id: Int { rawValue }
     var title: String {
-        switch self { case .general: String(localized:"General"); case .letters: String(localized:"Letters"); case .apps: String(localized:"Apps"); case .exclusions: String(localized:"Exclusions"); case .position: String(localized:"Position"); case .appearance: String(localized:"Appearance"); case .browsers: String(localized:"Browser tabs") }
+        switch self { case .general: String(localized:"General"); case .letters: String(localized:"Letters"); case .apps: String(localized:"App letters"); case .exclusions: String(localized:"Hidden"); case .position: String(localized:"Layout"); case .appearance: String(localized:"Appearance"); case .browsers: String(localized:"Browser tabs") }
     }
     var symbol: String {
-        switch self { case .general: "gearshape"; case .letters: "keyboard"; case .apps: "square.grid.2x2"; case .exclusions: "line.3.horizontal.decrease.circle"; case .position: "rectangle.inset.filled"; case .appearance: "paintpalette"; case .browsers: "globe" }
+        switch self { case .general: "gearshape"; case .letters: "keyboard"; case .apps: "a.square"; case .exclusions: "eye.slash"; case .position: "rectangle.3.group"; case .appearance: "paintpalette"; case .browsers: "globe" }
     }
     var detail: String {
         switch self {
-        case .general: String(localized:"Choose how to open the switcher and which windows to include.")
-        case .letters: String(localized:"Choose the keys used to select windows, tabs and apps.")
-        case .apps: String(localized:"Keep familiar app letters and optionally use them to launch apps.")
-        case .exclusions: String(localized:"Hide selected apps or titles, and let chosen foreground apps keep their shortcuts.")
-        case .position: String(localized:"Choose a layout, then place it on your screen.")
-        case .appearance: String(localized:"Personalize the switcher’s theme, colors and label size.")
+        case .general: String(localized:"Choose how the switcher opens and which windows it shows.")
+        case .letters: String(localized:"Choose which keys select windows, tabs and apps.")
+        case .apps: String(localized:"Give an app a letter that never changes, and optionally launch it with that letter.")
+        case .exclusions: String(localized:"Hide apps or titles, and choose apps that keep their own shortcuts.")
+        case .position: String(localized:"Choose how the switcher looks and where it appears.")
+        case .appearance: String(localized:"Choose a theme, label size and colors.")
         case .browsers: String(localized:"Bring browser tabs into the switcher alongside your windows.")
         }
     }
@@ -125,7 +125,7 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     var labelNamespace: LabelNamespace { [.fold, .canopy].contains(preferences.document.mode) ? .fold : .pool }
     var labelSetTitle: String { labelNamespace == .fold ? String(localized:"Fold & Canopy") : String(localized:"windows, tabs & apps") }
     /// The app letter a pin for the current target must start with, when its app has one
-    /// assigned in Apps → App letters (Fold and flat pins both anchor to it).
+    /// assigned in App letters (Fold and flat pins both anchor to it).
     var pinPrefix: String? {
         guard let id = pinTarget else { return nil }
         let owner = (raw.windows + raw.tabs + raw.apps).first(where:{$0.id == id})?.groupOwner ?? id.process
@@ -139,7 +139,7 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
         return try base.changing(to:draft,source:source)
     }
     func selectPane(_ value: SettingsPane) {
-        stopRecorder(); pane = value
+        stopRecorder(); if value != pane { appError = "" }; pane = value
     }
     var availableAppLetters: [String] {
         let used = Set(draft.appShortcuts.assignments.map(\.letter))
@@ -180,7 +180,7 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     }
     func chooseRuleApplication(exception: Bool) {
         let panel = NSOpenPanel()
-        panel.title = exception ? "Let an app keep activation shortcuts" : "Exclude an application"
+        panel.title = exception ? "Let an app keep activation shortcuts" : "Hide an application"
         panel.allowedContentTypes = [.applicationBundle]
         panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
@@ -220,10 +220,10 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     ///   field (theme color, position/inset, etc). Slider/color bindings fire continuously
     ///   while dragging, so skipping the preview rerun for cosmetic fields avoids rerunning
     ///   the full target pipeline dozens of times a second for changes that can't affect it.
-    func change(preview: Bool = true, _ body: (inout SettingsDocument) -> Void) {
+    func change(preview: Bool = true, coalescing key: String? = nil, _ body: (inout SettingsDocument) -> Void) {
         var d = preferences.document; body(&d)
         let oldSource = preferences.document.appearance.source
-        if preferences.commit(d) {
+        if preferences.commit(d,coalescing:key) {
             if d.appearance.source != oldSource { colorToneDark = d.appearance.source == .dark || (d.appearance.source == .system && NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua) }
             if preview { refreshPreview() }
         }
@@ -384,7 +384,7 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
             var document = preferences.document; document.launchAtLogin = enabled
             if !preferences.commit(document) { loginError = preferences.message }
         } catch {
-            loginError = error.localizedDescription; preferences.report(loginError)
+            loginError = error.localizedDescription; preferences.report(loginError,isError:true)
         }
     }
     func recordShortcut(_ target: RecordingTarget = .main) {
@@ -512,6 +512,18 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
         return value
     }
 }
+private struct SettingsGroup<Content:View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(title).font(.system(size:12,weight:.semibold)).accessibilityAddTraits(.isHeader)
+            content()
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            .background(Color(nsColor:.controlBackgroundColor).opacity(0.55),in:RoundedRectangle(cornerRadius:10))
+            .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.primary.opacity(0.09),lineWidth:0.5))
+    }
+}
 private struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var preferences: Preferences
@@ -521,9 +533,9 @@ private struct SettingsView: View {
     @State private var spotlightReplay = 0
     @Environment(\.colorScheme) private var scheme
     private var doc: SettingsDocument { preferences.document }
-    private func binding<T>(_ key: WritableKeyPath<SettingsDocument,T>) -> Binding<T> {
+    private func binding<T>(_ key: WritableKeyPath<SettingsDocument,T>, coalescing: String? = nil) -> Binding<T> {
         let preview = SettingsModel.previewRelevantKeyPaths.contains(key as AnyKeyPath)
-        return Binding(get:{ preferences.document[keyPath:key] },set:{ value in model.change(preview:preview) { $0[keyPath:key] = value } })
+        return Binding(get:{ preferences.document[keyPath:key] },set:{ value in model.change(preview:preview,coalescing:coalescing) { $0[keyPath:key] = value } })
     }
     private func selection<T>(_ key: WritableKeyPath<SelectionPreferences,T>) -> Binding<T> {
         Binding(get:{ model.draft[keyPath:key] },set:{ value in model.draft[keyPath:key] = value; model.stage() })
@@ -533,7 +545,7 @@ private struct SettingsView: View {
             HStack(spacing:8) {
                 ForEach(SettingsPane.allCases) { pane in
                     Button { model.selectPane(pane) } label: {
-                        VStack(spacing:5) { Image(systemName:pane.symbol).font(.system(size:24)); Text(pane.title).font(.system(size:11,weight:.medium)) }
+                        VStack(spacing:5) { Image(systemName:pane.symbol).font(.system(size:24)).frame(height:26); Text(pane.title).font(.system(size:11,weight:.medium)) }
                             .frame(width:88,height:58).background(model.pane == pane ? Color.primary.opacity(0.055) : .clear,in:RoundedRectangle(cornerRadius:7)).contentShape(Rectangle())
                     }.buttonStyle(.plain).foregroundStyle(model.pane == pane ? Color.accentColor : .secondary)
                         .accessibilityValue(model.pane == pane ? String(localized:"Selected") : "").accessibilityAddTraits(model.pane == pane ? .isSelected : [])
@@ -560,7 +572,7 @@ private struct SettingsView: View {
                         VStack(alignment:.leading,spacing:6) {
                             Text(model.pane.title).font(.system(size:21,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
                             help(model.pane.detail)
-                            Text(preferences.readOnly ? "Saved settings are preserved. Editing is unavailable." : model.pane == .letters || model.pane == .apps ? "Letters and Apps share a draft. Apply letters to save." : "Changes save automatically.")
+                            Text(preferences.readOnly ? "Saved settings are preserved. Editing is unavailable." : model.pane == .letters || model.pane == .apps ? "Letters and App letters are saved together when you choose Apply letters." : "Changes save automatically.")
                                 .font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
                         }
                         Group { switch model.pane { case .general: general; case .letters: selectionPane; case .apps: appsPane; case .exclusions: exclusionsPane; case .position: position; case .appearance: appearance; case .browsers: browsers } }
@@ -591,7 +603,17 @@ private struct SettingsView: View {
             Divider()
             HStack {
                 Button(String(localized:"Restore defaults…")) { confirmRestore = true }.disabled(preferences.readOnly).accessibilityIdentifier("restore-defaults")
-                Text(preferences.message).font(.system(size:11)).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.trailing).accessibilityIdentifier("settings-status")
+                HStack(spacing:5) {
+                    Spacer(minLength:0)
+                    if preferences.messageIsError { Image(systemName:"exclamationmark.triangle.fill").font(.system(size:11)).foregroundStyle(.red).accessibilityHidden(true) }
+                    Text(model.dirty && preferences.canUndo && !preferences.messageIsError ? String(localized:"Apply or discard letters to use Undo.") : preferences.message)
+                        .font(.system(size:11,weight:preferences.messageIsError ? .medium : .regular))
+                        .foregroundStyle(preferences.messageIsError ? Color.primary : .secondary).lineLimit(2).help(preferences.message)
+                        .accessibilityIdentifier("settings-status")
+                }.frame(maxWidth:.infinity,alignment:.trailing)
+                    .onChange(of:preferences.message) { _,message in
+                        if preferences.messageIsError { AccessibilityNotification.Announcement(message).post() }
+                    }
                 Button(String(localized:"Undo")) { preferences.undo(); model.discard() }.disabled(!preferences.canUndo || model.dirty).keyboardShortcut("z",modifiers:.command)
                     .help(model.dirty ? "Apply or discard your letter draft before undoing saved changes." : "Undo the last saved settings change.")
             }.padding(14).background(.bar)
@@ -607,13 +629,20 @@ private struct SettingsView: View {
         } message: { Text("Reassigns automatic letters and clears session pins for \(model.labelSetTitle). Fixed app letters are preserved. Review the preview, then Apply letters. Other letter sets stay unchanged.") }
     }
     private func help(_ text:String) -> some View { Text(text).font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true) }
-    private func group<Content:View>(_ title:String,@ViewBuilder content:()->Content) -> some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text(title).font(.system(size:12,weight:.semibold)).accessibilityAddTraits(.isHeader)
-            content()
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
-            .background(Color(nsColor:.controlBackgroundColor).opacity(0.55),in:RoundedRectangle(cornerRadius:10))
-            .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.primary.opacity(0.09),lineWidth:0.5))
+    private func group<Content:View>(_ title:String,@ViewBuilder content:@escaping ()->Content) -> some View {
+        SettingsGroup(title:title,content:content)
+    }
+    /// A popup with its label on the left and its control on the shared right edge.
+    private func settingRow<Control:View>(_ title:String,@ViewBuilder control:()->Control) -> some View {
+        HStack(spacing:12) {
+            Text(title).font(.system(size:13)).accessibilityHidden(true)
+            Spacer(minLength:12)
+            control().labelsHidden().fixedSize().accessibilityLabel(title)
+        }
+    }
+    /// Only the icon carries the color: small colored text is hard to read on light cards.
+    private func statusLabel(_ text:String,symbol:String,color:Color) -> some View {
+        Label { Text(text) } icon: { Image(systemName:symbol).foregroundStyle(color) }
     }
     private var exclusionsPane: some View { ExclusionsSettingsView(model: model, preferences: preferences) }
     private var general: some View {
@@ -658,11 +687,11 @@ private struct SettingsView: View {
                     Button("Use ⌃⌥ Space") { model.stopRecorder(); model.change(preview:false) { $0.activation.restoreChord() } }.disabled(doc.activation.isChord).accessibilityIdentifier("use-chord")
                 }
                 if doc.activation.isCommandTab { help(String(localized:"Command–Tab replaces the macOS app switcher while Tabnax has keyboard access. It may be unavailable during Secure Input, such as in a password field.")) }
-                Picker("Behavior",selection:binding(\.activation.behavior)) { Text("Press to open").tag(ActivationBehavior.latch); Text("Hold to show").tag(ActivationBehavior.hold) }.accessibilityIdentifier("activation-behavior")
-                help(doc.activation.behavior == .hold ? String(localized:"Keep the shortcut’s modifier keys down. Use Tab or arrows to highlight an item, then release to switch.") : String(localized:"Press once, release the shortcut, then type a displayed letter. Escape goes back or closes."))
+                settingRow(String(localized:"How it opens")) { Picker("How it opens",selection:binding(\.activation.behavior)) { Text("Press to open").tag(ActivationBehavior.latch); Text("Hold to show").tag(ActivationBehavior.hold) }.accessibilityIdentifier("activation-behavior") }
+                help(doc.activation.behavior == .hold ? String(localized:"Keep the shortcut’s modifier keys down. Use Tab or arrows to highlight an item, then release to switch.") : doc.activation.isCommandTab ? String(localized:"Hold ⌘ and press Tab to move through windows, then release ⌘ to switch. Or type a displayed letter while holding ⌘. If you started typing, the switcher stays open when you release.") : String(localized:"Press the shortcut, let go, then type a displayed letter. Escape goes back or closes."))
                 DisclosureGroup("Keyboard details") {
                     VStack(alignment:.leading,spacing:8) {
-                        help(doc.activation.behavior == .hold ? String(localized:"A quick press and release returns to the previous window, when one is available. You can release the shortcut’s main key while keeping its modifiers down. Typing after cycling cancels selection on release.") : String(localized:"Tab and the arrow keys move the highlight. Cycling while the opening modifiers are still held selects on release, unless you type afterward. Pressing the shortcut again after releasing closes the switcher, except Command–Tab, which keeps cycling."))
+                        help(doc.activation.behavior == .hold ? String(localized:"A quick press and release returns to the previous window, when one is available. You can release the shortcut’s main key while keeping its modifiers down. Typing after cycling cancels selection on release.") : doc.activation.isCommandTab ? String(localized:"A quick ⌘ Tab returns to the previous window. Tab and the arrow keys move the highlight. Pressing ⌘ Tab again keeps cycling.") : String(localized:"Tab and the arrow keys move the highlight. Cycling while the opening modifiers are still held selects on release, unless you type afterward. Pressing the shortcut again after releasing closes the switcher."))
                         help(String(localized:"Type a complete letter address to switch immediately. Enter selects the highlight. Press / to search. Escape goes back; clicking outside closes the switcher."))
                     }.padding(.top,4)
                 }.font(.system(size:12))
@@ -670,15 +699,43 @@ private struct SettingsView: View {
                     Toggle("Swap instantly on tap",isOn:Binding(get:{doc.activation.quietReturnEnabled},set:{value in model.change(preview:false) { $0.activation.quietReturn = value }})).accessibilityIdentifier("activation-quiet-return")
                     help(String(localized:"Return to the previous window without showing the switcher. To show it and choose another item, keep the modifiers down and press the shortcut’s main key again, Tab or an arrow key."))
                 }
-                Picker("Modifier side",selection:binding(\.activation.side)) { Text("Either side").tag(ModifierSide.either); Text("Left only").tag(ModifierSide.left); Text("Right only").tag(ModifierSide.right) }.accessibilityIdentifier("activation-side")
+                settingRow(String(localized:"Modifier side")) { Picker("Modifier side",selection:binding(\.activation.side)) { Text("Either side").tag(ModifierSide.either); Text("Left only").tag(ModifierSide.left); Text("Right only").tag(ModifierSide.right) }.accessibilityIdentifier("activation-side") }
                 if doc.activation.side != .either {
                     help(String(localized:"Every modifier in the shortcut must use this side. Side-specific shortcuts may be unavailable during Secure Input. Choose Either side if your keyboard cannot distinguish left and right modifiers."))
                 }
             }.disabled(preferences.readOnly)
-            group(String(localized:"Open in search")) {
+            group(String(localized:"Mouse & trackpad")) {
+                settingRow(String(localized:"Mouse control")) { Picker("Mouse control",selection:binding(\.mouse)) { Text("Off").tag(MouseControl.off); Text("Click to select").tag(MouseControl.click); Text("Click + wheel selection").tag(MouseControl.clickAndWheel) }.accessibilityIdentifier("mouse-control") }
+                help(doc.mouse == .off ? String(localized:"Clicks on switcher items and scrolling are ignored. Keyboard, search editing and accessibility actions remain available.") : doc.mouse == .click ? String(localized:"Click an item to switch. Scroll normally through long lists.") : String(localized:"Scroll over the switcher to move the highlight. Click or press Enter to select. Scrolling and hovering never select an item."))
+                Toggle("Move cursor to selected window",isOn:binding(\.moveCursorToSelectedWindow)).accessibilityIdentifier("move-cursor-to-selected-window")
+                help(String(localized:"Place the cursor at the center of the window after switching to it. Applies to window selections, including keyboard shortcuts."))
+            }.disabled(preferences.readOnly)
+            group(String(localized:"Windows")) {
+                settingRow(String(localized:"Window order")) { Picker("Window order", selection: binding(\.traversalOrder)) {
+                    ForEach(TraversalOrder.allCases, id: \.self) { order in Text(order.title).tag(order) }
+                }.accessibilityIdentifier("traversal-order") }
+                help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first. This setting applies to the other layouts.") : doc.traversalOrder.explanation)
+                help(String(localized:"The order stays put while the switcher is open and doesn’t change letters. Canopy and Fold keep each app’s windows together."))
+                Toggle("Show window actions menu",isOn:binding(\.windowActionsEnabled)).accessibilityIdentifier("window-actions-enabled")
+                help(String(localized:"Click the … button or press ⌘. for actions such as close, minimize, hide and full screen."))
+                DisclosureGroup("Window action shortcuts") {
+                    VStack(alignment:.leading,spacing:8) {
+                        help(String(localized:"⌘W closes, ⌘M minimizes, ⌘R restores, ⌘H hides or shows the app, ⌃⌘Z zooms and ⌃⌘F toggles full screen. They act on the highlighted window."))
+                        if doc.activation.modifiers & CGEventFlags.maskCommand.rawValue != 0 {
+                            help(String(localized:"Your shortcut uses ⌘, so a letter shown in the switcher selects its window instead. For example, ⌘M minimizes only when nothing is labeled M. The … menu always works."))
+                        }
+                        help(String(localized:"⌘Q, and Option to restore a window, also work when this menu is off."))
+                    }.padding(.top,4)
+                }.font(.system(size:12))
+                Toggle("Include minimized windows",isOn:binding(\.includeMinimized))
+                Toggle("Include windows of hidden apps",isOn:binding(\.includeHidden))
+                help(String(localized:"Selecting a minimized window restores it. Selecting a window of a hidden app reveals the app."))
+            }.disabled(preferences.readOnly)
+            group(String(localized:"Search shortcut")) {
                 Toggle("Enable search shortcut", isOn: Binding(get: { doc.searchActivation.enabled }, set: { value in
                     model.stopRecorder(); model.change(preview:false) { $0.searchActivation.enabled = value }
                 })).accessibilityIdentifier("search-shortcut-enabled")
+                if doc.searchActivation.enabled {
                 HStack {
                     Text(shortcutTitle(doc.searchActivation.shortcut)).font(.system(.body,design:.monospaced))
                         .accessibilityIdentifier("search-activation-shortcut")
@@ -692,50 +749,26 @@ private struct SettingsView: View {
                 }
                 Button("Reset search shortcut") { model.stopRecorder(); model.change(preview:false) { $0.searchActivation.shortcut = SearchActivationPreferences.suggestedShortcut } }
                     .accessibilityIdentifier("reset-search-shortcut")
-                Picker("Search modifier side", selection: binding(\.searchActivation.shortcut.side)) {
+                settingRow(String(localized:"Modifier side")) { Picker("Search modifier side", selection: binding(\.searchActivation.shortcut.side)) {
                     Text("Either side").tag(ModifierSide.either); Text("Left only").tag(ModifierSide.left); Text("Right only").tag(ModifierSide.right)
-                }.accessibilityIdentifier("search-activation-side")
-                help(String(localized:"Off by default. Opens ready for typing and stays open when modifiers are released, even with Hold to show or Swap instantly on tap. Repeating keeps your query and selection; from an open switcher it enters search. Enter selects; Escape exits search, then closes. Reset changes only this chord; Restore defaults turns it off."))
-                help(String(localized:"Both shortcuts respect foreground exceptions. Command–Tab and side-specific chords require the event tap and may be unavailable during Secure Input. Shift-only printable chords are rejected because they intercept typing."))
+                }.accessibilityIdentifier("search-activation-side") }
+                help(String(localized:"Opens the switcher ready for typing, and it stays open when you release the keys. Enter selects; Escape leaves search, then closes."))
+                help(String(localized:"Turned off in apps that keep their own shortcuts (see Hidden). Command–Tab and left- or right-only shortcuts may be unavailable in password fields. Shortcuts need Control, Option or Command."))
+                } else {
+                    help(String(localized:"Off by default. Opens the switcher ready for typing."))
+                }
             }.disabled(preferences.readOnly)
-            group(String(localized:"Mouse & trackpad")) {
-                Picker("Mouse control",selection:binding(\.mouse)) { Text("Off").tag(MouseControl.off); Text("Click to select").tag(MouseControl.click); Text("Click + wheel selection").tag(MouseControl.clickAndWheel) }.accessibilityIdentifier("mouse-control")
-                help(doc.mouse == .off ? String(localized:"Clicks on switcher items and scrolling are ignored. Keyboard, search editing and accessibility actions remain available.") : doc.mouse == .click ? String(localized:"Click an item to switch. Scroll normally through long lists.") : String(localized:"Scroll over the switcher to move the highlight. Click or press Enter to select. Scrolling and hovering never select an item."))
-                Toggle("Move cursor to selected window",isOn:binding(\.moveCursorToSelectedWindow)).accessibilityIdentifier("move-cursor-to-selected-window")
-                help(String(localized:"Place the cursor at the center of the window after switching to it. Applies to window selections, including keyboard shortcuts."))
-            }.disabled(preferences.readOnly)
-            group(String(localized:"Search")) {
+            group(String(localized:"Search results")) {
                 help(String(localized:"Match app names, titles and context with words, initials or letters in order. Stronger matches appear first."))
                 Toggle("Remember search choices", isOn: binding(\.rememberSearchChoices)).accessibilityIdentifier("remember-search-choices")
-                help(String(localized:"Off by default. When enabled, saves up to 128 choices on this Mac to improve ranking. Saves salted fingerprints instead of readable queries or titles. Turning this off deletes the saved choices."))
+                help(String(localized:"Off by default. Ranks results you’ve picked before higher. Up to 128 choices are stored on this Mac in a scrambled form, never as readable text. Turning this off deletes them."))
                 Button("Clear remembered choices") { preferences.clearSearchChoices() }
                     .accessibilityIdentifier("clear-search-choices")
                     .disabled(!doc.rememberSearchChoices)
             }.disabled(preferences.readOnly)
-            group(String(localized:"Windows")) {
-                Picker("Traversal order", selection: binding(\.traversalOrder)) {
-                    ForEach(TraversalOrder.allCases, id: \.self) { order in Text(order.title).tag(order) }
-                }.accessibilityIdentifier("traversal-order")
-                help(doc.traversalOrder.explanation)
-                help(String(localized:"Order is fixed while the switcher is open. Canopy and Fold keep each app’s windows together. Direct letters stay unchanged. Stronger search matches still come first."))
-                Toggle("Show window actions menu",isOn:binding(\.windowActionsEnabled)).accessibilityIdentifier("window-actions-enabled")
-                help(String(localized:"Use the ellipsis button or Command–Period for window actions and their shortcuts: Command-W to close, Command-M to minimize, Command-R to restore, Command-H to hide or unhide, Control-Command-Z to zoom and Control-Command-F for full screen. Actions keep the switcher open after modifier release; close dismisses it. App and browser-tab rows only offer applicable actions. Command-Q and Option restore remain available when this setting is off."))
-                Toggle("Include minimized windows",isOn:binding(\.includeMinimized))
-                Toggle("Include windows of hidden apps",isOn:binding(\.includeHidden))
-                help(String(localized:"Selecting a minimized window restores it. Selecting a window of a hidden app reveals the app."))
-            }.disabled(preferences.readOnly)
-            group(String(localized:"Startup")) {
-                Toggle("Launch at login",isOn:Binding(get:{model.loginEnabled},set:{model.login($0)})).disabled(preferences.readOnly).accessibilityIdentifier("launch-at-login")
-                help(model.loginStatus)
-                if !model.loginError.isEmpty { Text(model.loginError).font(.caption).foregroundStyle(.red) }
-                HStack {
-                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
-                    Button("Refresh status") { model.refreshLogin() }
-                }
-            }
             group(String(localized:"Accessibility")) {
-                Label(trusted ? "Accessibility allowed" : "Accessibility required",systemImage:trusted ? "checkmark.circle.fill" : "exclamationmark.circle")
-                    .font(.system(size:12,weight:.medium)).foregroundStyle(trusted ? Color.green : Color.orange)
+                statusLabel(trusted ? String(localized:"Accessibility allowed") : String(localized:"Accessibility required"),symbol:trusted ? "checkmark.circle.fill" : "exclamationmark.circle",color:trusted ? .green : .orange)
+                    .font(.system(size:12,weight:.medium))
                     .accessibilityIdentifier("accessibility-status")
                 if !trusted {
                     help(String(localized:"In System Settings → Privacy & Security → Accessibility, enable this copy of Tabnax, then choose Retry. This allows window discovery, switching and keyboard shortcuts."))
@@ -750,12 +783,21 @@ private struct SettingsView: View {
                     }.padding(.top,4)
                 }.font(.system(size:12))
             }
+            group(String(localized:"Startup")) {
+                Toggle("Launch at login",isOn:Binding(get:{model.loginEnabled},set:{model.login($0)})).disabled(preferences.readOnly).accessibilityIdentifier("launch-at-login")
+                help(model.loginStatus)
+                if !model.loginError.isEmpty { Text(model.loginError).font(.caption).foregroundStyle(.red) }
+                HStack {
+                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    Button("Refresh status") { model.refreshLogin() }
+                }
+            }
         }
     }
     private var selectionPane: some View {
         VStack(alignment:.leading,spacing:16) {
             group(String(localized:"Letter order")) {
-                Picker("Keyboard preset",selection:Binding(get:{model.draft.hand},set:{model.draft.choose($0); model.stage()})) { Text("Right hand").tag(HandPreset.right); Text("Left hand").tag(HandPreset.left); Text("Both hands").tag(HandPreset.both); Text("All letters").tag(HandPreset.all); Text("Custom order").tag(HandPreset.custom) }.accessibilityIdentifier("selection-hand")
+                settingRow(String(localized:"Keyboard preset")) { Picker("Keyboard preset",selection:Binding(get:{model.draft.hand},set:{model.draft.choose($0); model.stage()})) { Text("Right hand").tag(HandPreset.right); Text("Left hand").tag(HandPreset.left); Text("Both hands").tag(HandPreset.both); Text("All letters").tag(HandPreset.all); Text("Custom order").tag(HandPreset.custom) }.accessibilityIdentifier("selection-hand") }
                 help(String(localized:"Start with the keys you find easiest to reach. Earlier letters are used first when a name-based letter is unavailable."))
                 HStack(alignment:.firstTextBaseline) { Text("Letters, in preferred order").font(.system(size:12,weight:.medium)); Spacer(); Text("\(model.draft.alphabet.count) / 26").font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary).accessibilityLabel("\(model.draft.alphabet.count) letters entered") }
                 TextField("Enter 6–26 letters",text:Binding(get:{model.draft.alphabet.uppercased()},set:{model.draft.alphabet = SelectionPreferences.normalize($0); model.draft.hand = .custom; model.stage()})).font(.system(size:16,weight:.medium,design:.monospaced)).tracking(1).textFieldStyle(.roundedBorder).accessibilityLabel("Letters in preferred order").accessibilityIdentifier("selection-alphabet")
@@ -793,13 +835,13 @@ private struct SettingsView: View {
                         .help("Remove letters that resemble 1 and 0. At least six letters must remain.")
                 }
             }
-            group(String(localized:"Automatic assignments")) {
-                Picker("Policy",selection:Binding(get:{model.draft.policy == .pairs ? AssignmentPolicy.pairs : .stable},set:{model.draft.policy = $0; model.stage()})) { Text("Name initials first (stable)").tag(AssignmentPolicy.stable); Text("Always two letters").tag(AssignmentPolicy.pairs) }
+            group(String(localized:"How letters are chosen")) {
+                settingRow(String(localized:"Letters")) { Picker("Letters",selection:Binding(get:{model.draft.policy == .pairs ? AssignmentPolicy.pairs : .stable},set:{model.draft.policy = $0; model.stage()})) { Text("Match the name").tag(AssignmentPolicy.stable); Text("Always two letters").tag(AssignmentPolicy.pairs) } }
                 help(model.draft.policy == .pairs ? String(localized:"Uses two-letter combinations for automatic window and tab labels. Fixed app letters must be outside this alphabet.") : String(localized:"Prefers the app’s first letter, then other initials and letters from the app or window name, then your preferred order. Existing assignments stay stable."))
-                if [.fold,.canopy].contains(doc.mode) { help(String(localized:"Fold and Canopy use name-based app and window letters. This policy applies to the other layouts.")) }
+                if [.fold,.canopy].contains(doc.mode) { help(String(localized:"Fold and Canopy use name-based app and window letters. This setting applies to the other layouts.")) }
             }
-            group(String(localized:"Keyboard interpretation")) {
-                Picker("Interpret keys",selection:selection(\.interpretation)) { Text("Physical positions (US base)").tag(KeyInterpretation.physical); Text("Typed characters").tag(KeyInterpretation.characters) }
+            group(String(localized:"Keyboard language")) {
+                settingRow(String(localized:"Read keys by")) { Picker("Read keys by",selection:selection(\.interpretation)) { Text("Key position (US keyboard)").tag(KeyInterpretation.physical); Text("Typed letter").tag(KeyInterpretation.characters) } }
                 help(model.draft.interpretation == .physical ? String(localized:"Uses the key positions of a US keyboard, even if your keyboard language changes. A printed key may differ from its Tabnax letter.") : String(localized:"Matches the characters produced by your current keyboard language. Your layout must be able to type the A–Z letters you selected."))
             }
             VStack(alignment:.leading,spacing:8) {
@@ -816,6 +858,7 @@ private struct SettingsView: View {
                     .disabled(!model.draft.appShortcuts.enabled).accessibilityIdentifier("launch-closed-apps")
                 help(model.draft.appShortcuts.enabled ? String(localized:"Press the app’s letter in the switcher to open it after it quits. Closed apps stay hidden from the window list.") : String(localized:"Turn on fixed app letters above to enable launching. Your previous choice is kept while app letters are off."))
             }
+            help(String(localized:"To hide an app from the switcher, use Hidden."))
         }.disabled(preferences.readOnly)
     }
     private var appShortcuts: some View {
@@ -856,7 +899,7 @@ private struct SettingsView: View {
                 }
             }
             if model.draft.policy == .pairs {
-                help(model.draft.alphabet.count == 26 ? String(localized:"All 26 letters are used by two-letter labels, so no app letters are available. In Letters, use a smaller alphabet or choose a different assignment policy.") : String(localized:"With “Always two letters,” app letters must be outside the alphabet in Letters. Unavailable choices are marked in each letter menu."))
+                help(model.draft.alphabet.count == 26 ? String(localized:"All 26 letters are used by two-letter labels, so no app letters are available. In Letters, use a smaller alphabet or choose “Match the name.”") : String(localized:"With “Always two letters,” app letters must be outside the alphabet in Letters. Unavailable choices are marked in each letter menu."))
             } else if let overflow = AddressBook.overflowLetter(alphabet:model.draft.alphabet,policy:model.draft.policy) {
                 help(String(localized:"\(overflow.uppercased()) starts longer labels when single letters run out, so it cannot be assigned to an app."))
             }
@@ -908,9 +951,9 @@ private struct SettingsView: View {
         return VStack(alignment:.leading,spacing:18) {
             modePicker
             group(String(localized:"Display")) {
-                Picker("Show on",selection:Binding(get:{p.display},set:{v in model.change(preview:false) { $0.display = v }})) { Text("Display with active window").tag(DisplayChoice.focused); Text("Display with pointer").tag(DisplayChoice.pointer); Text("Main display").tag(DisplayChoice.main) }.accessibilityIdentifier("position-display")
+                settingRow(String(localized:"Show on")) { Picker("Show on",selection:Binding(get:{p.display},set:{v in model.change(preview:false) { $0.display = v }})) { Text("Display with active window").tag(DisplayChoice.focused); Text("Display with pointer").tag(DisplayChoice.pointer); Text("Main display").tag(DisplayChoice.main) }.accessibilityIdentifier("position-display") }
                 Toggle("Show simultaneously on every display", isOn: binding(\.allDisplays)).accessibilityIdentifier("position-all-displays")
-                help(String(localized:"Every copy shares the layout, letters, search and selection. Show on chooses the initial keyboard display; click another copy to move input there. Beacons keeps a full target bank on each display and shows each spatial plaque once. Position and spacing stay shared. Display changes close the session; reopen to use the current screens."))
+                help(String(localized:"With every display on, all copies stay in sync, and Show on decides which one starts with the keyboard. Click another copy to move there."))
             }
             group(String(localized:"Position for \(doc.mode.title)")) {
                 AnchorPicker(selected:p.anchor) { anchor in model.change(preview:false) { var x = $0.placement(for:$0.mode); x.anchor = anchor; $0.positions[$0.mode.rawValue] = x } }
@@ -918,7 +961,7 @@ private struct SettingsView: View {
                 help(String(localized:"Each layout remembers its own position and edge spacing."))
             }
             group(String(localized:"Space from screen edges")) {
-                HStack { Slider(value:Binding(get:{p.inset},set:{v in model.change(preview:false) { var x = $0.placement(for:$0.mode); x.inset = v; $0.positions[$0.mode.rawValue] = x }}),in:12...64,step:4).accessibilityLabel("Space from screen edges").accessibilityValue("\(Int(p.inset)) points").accessibilityIdentifier("position-inset"); Text("\(Int(p.inset)) pt").font(.system(size:12)).monospacedDigit().frame(width:42).accessibilityHidden(true) }
+                HStack { Slider(value:Binding(get:{p.inset},set:{v in model.change(preview:false,coalescing:"inset") { var x = $0.placement(for:$0.mode); x.inset = v; $0.positions[$0.mode.rawValue] = x }}),in:12...64,step:4,onEditingChanged:{ _ in preferences.endCoalescing() }).accessibilityLabel("Space from screen edges").accessibilityValue("\(Int(p.inset)) points").accessibilityIdentifier("position-inset"); Text("\(Int(p.inset)) pt").font(.system(size:12)).monospacedDigit().frame(width:42).accessibilityHidden(true) }
                 help(p.anchor == .center ? String(localized:"The switcher stays centered. Spacing only limits its size when the display is small.") : String(localized:"Adds space inside the area available above the Dock and below the menu bar. Centered directions stay centered."))
             }
             if doc.mode == .beacons { help(String(localized:"This positions the window list. Labels beside visible windows stay with those windows.")) }
@@ -938,17 +981,51 @@ private struct SettingsView: View {
     }
     private var modePicker: some View {
         group(String(localized:"Switcher layout")) {
-            Picker("Layout",selection:binding(\.mode)) { ForEach(DisplayMode.allCases,id:\.self) { Text($0.title).tag($0) } }.disabled(model.dirty || preferences.readOnly).accessibilityIdentifier("display-mode")
+            HStack(spacing:6) {
+                ForEach(DisplayMode.allCases,id:\.self) { mode in
+                    LayoutTile(mode:mode,selected:doc.mode == mode) { binding(\.mode).wrappedValue = mode }
+                }
+            }.disabled(model.dirty || preferences.readOnly)
+                .accessibilityElement(children:.contain).accessibilityLabel("Layout").accessibilityIdentifier("display-mode")
             if model.dirty {
                 help(String(localized:"Apply or discard your letter and app changes before changing layouts."))
             } else {
                 help(doc.mode.explanation)
+                if model.pane == .position {
+                    help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first.") : String(localized:"Window order is in General."))
+                }
             }
         }
     }
     private var appearance: some View {
         VStack(alignment:.leading,spacing:16) {
             modePicker
+            group(String(localized:"Theme")) {
+                Picker("Appearance",selection:Binding(get:{ doc.appearance.source },set:{ model.stageAppearanceSource($0) })) { Text("System").tag(AppearanceSource.system); Text("Light").tag(AppearanceSource.light); Text("Dark").tag(AppearanceSource.dark) }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("appearance-source")
+                help(String(localized:"Applies to Settings and the switcher. System follows your Mac’s appearance."))
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:80),spacing:8),count:3),spacing:8) {
+                    ForEach(ThemePreset.allCases,id:\.self) { preset in
+                        ThemeTile(preset:preset,appearance:doc.appearance,dark:model.colorToneDark) { model.change(preview:false) { $0.appearance.preset = preset } }
+                    }
+                }.accessibilityElement(children:.contain).accessibilityLabel("Themes")
+                help(doc.appearance.preset.detail)
+            }.disabled(preferences.readOnly)
+            group(String(localized:"Label size")) {
+                settingRow(String(localized:"Label size")) { Picker("Label size",selection:binding(\.appearance.scale)) { Text("Standard").tag(LabelScale.standard); Text("Large").tag(LabelScale.large); Text("Extra large").tag(LabelScale.extraLarge) }.accessibilityIdentifier("label-size") }
+                Toggle("Stronger outlines",isOn:binding(\.appearance.strongOutlines)).accessibilityIdentifier("appearance-strong-outlines")
+                help(String(localized:"Larger labels apply to the switcher. Reduce Transparency or Increase Contrast in macOS replaces glass with solid surfaces."))
+            }.disabled(preferences.readOnly)
+            group(String(localized:"\(doc.appearance.preset.title) colors")) {
+                Picker("Preview & edit",selection:$model.colorToneDark) { Text("Light colors").tag(false); Text("Dark colors").tag(true) }.pickerStyle(.segmented).accessibilityIdentifier("appearance-color-tone")
+                help(String(localized:"Previews and edits this theme’s colors. The switcher still uses the appearance chosen above."))
+                colorRow(String(localized:"Key background"),token:"keyBg")
+                colorRow(String(localized:"Selection accent"),token:"selection")
+                let tokens = ThemeTokens.resolve(doc.appearance,dark:model.colorToneDark)
+                if tokens.adjustedSelection { help(String(localized:"The selection accent is adjusted in the switcher to remain visible against the background. Your chosen color is saved.")) }
+                Button("Reset light & dark colors") { model.change(preview:false) { $0.appearance.overrides[$0.appearance.preset.rawValue] = nil } }
+                    .disabled(preferences.readOnly || doc.appearance.overrides[doc.appearance.preset.rawValue] == nil)
+                    .help("Resets both color sets for the selected theme.").accessibilityIdentifier("appearance-reset-theme")
+            }
             group(String(localized:"Desktop spotlight")) {
                 Toggle("Enable desktop spotlight",isOn:binding(\.appearance.desktopSpotlight.enabled))
                     .accessibilityIdentifier("desktop-spotlight-enabled")
@@ -959,7 +1036,7 @@ private struct SettingsView: View {
                     .disabled(!doc.appearance.desktopSpotlight.enabled)
                 HStack {
                     Text("Dimming opacity").font(.system(size:12))
-                    Slider(value:doc.appearance.desktopSpotlight.mode == .switcherOnly ? binding(\.appearance.desktopSpotlight.switcherDimmingOpacity) : binding(\.appearance.desktopSpotlight.dimmingOpacity),in:0...1,step:0.05)
+                    Slider(value:doc.appearance.desktopSpotlight.mode == .switcherOnly ? binding(\.appearance.desktopSpotlight.switcherDimmingOpacity,coalescing:"spotlight-switcher") : binding(\.appearance.desktopSpotlight.dimmingOpacity,coalescing:"spotlight-selected"),in:0...1,step:0.05,onEditingChanged:{ _ in preferences.endCoalescing() })
                         .accessibilityLabel("Desktop dimming opacity")
                         .accessibilityValue("\(Int((doc.appearance.desktopSpotlight.activeOpacity*100).rounded())) percent")
                         .accessibilityIdentifier("desktop-spotlight-opacity")
@@ -974,7 +1051,7 @@ private struct SettingsView: View {
                 HStack {
                     Text("Slow").font(.system(size:12))
                     Slider(value:Binding(get:{ 0.58-doc.appearance.desktopSpotlight.resolvedAnimationDuration },
-                                         set:{ binding(\.appearance.desktopSpotlight.animationDuration).wrappedValue = 0.58-$0 }),in:0.08...0.5)
+                                         set:{ binding(\.appearance.desktopSpotlight.animationDuration,coalescing:"spotlight-speed").wrappedValue = 0.58-$0 }),in:0.08...0.5,onEditingChanged:{ _ in preferences.endCoalescing() })
                         .accessibilityLabel("Window transition speed")
                         .accessibilityIdentifier("desktop-spotlight-animation-speed")
                     Text("Fast").font(.system(size:12))
@@ -992,32 +1069,6 @@ private struct SettingsView: View {
                 } else {
                     help(String(localized:"Brings the highlighted window in front of overlapping windows and dims the surrounding desktop while switching. At 0%, only the outline remains. Minimized, hidden, and off-Space windows are brought forward when you select them."))
                 }
-            }.disabled(preferences.readOnly)
-            group(String(localized:"Appearance")) {
-                Picker("Appearance",selection:Binding(get:{ doc.appearance.source },set:{ model.stageAppearanceSource($0) })) { Text("System").tag(AppearanceSource.system); Text("Light").tag(AppearanceSource.light); Text("Dark").tag(AppearanceSource.dark) }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("appearance-source")
-                help(String(localized:"Applies to Settings and the switcher. System follows your Mac’s appearance."))
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:80),spacing:8),count:3),spacing:8) {
-                    ForEach(ThemePreset.allCases,id:\.self) { preset in
-                        ThemeTile(preset:preset,appearance:doc.appearance,dark:model.colorToneDark) { model.change(preview:false) { $0.appearance.preset = preset } }
-                    }
-                }.accessibilityElement(children:.contain).accessibilityLabel("Themes")
-                help(doc.appearance.preset.detail)
-            }.disabled(preferences.readOnly)
-            group(String(localized:"\(doc.appearance.preset.title) colors")) {
-                Picker("Preview & edit",selection:$model.colorToneDark) { Text("Light colors").tag(false); Text("Dark colors").tag(true) }.pickerStyle(.segmented).accessibilityIdentifier("appearance-color-tone")
-                help(String(localized:"Previews and edits this theme’s colors. The switcher still uses the appearance chosen above."))
-                colorRow(String(localized:"Key background"),token:"keyBg")
-                colorRow(String(localized:"Selection accent"),token:"selection")
-                let tokens = ThemeTokens.resolve(doc.appearance,dark:model.colorToneDark)
-                if tokens.adjustedSelection { help(String(localized:"The selection accent is adjusted in the switcher to remain visible against the background. Your chosen color is saved.")) }
-                Button("Reset light & dark colors") { model.change(preview:false) { $0.appearance.overrides[$0.appearance.preset.rawValue] = nil } }
-                    .disabled(preferences.readOnly || doc.appearance.overrides[doc.appearance.preset.rawValue] == nil)
-                    .help("Resets both color sets for the selected theme.").accessibilityIdentifier("appearance-reset-theme")
-            }
-            group(String(localized:"Legibility")) {
-                Picker("Label size",selection:binding(\.appearance.scale)) { Text("Standard").tag(LabelScale.standard); Text("Large").tag(LabelScale.large); Text("Extra large").tag(LabelScale.extraLarge) }.accessibilityIdentifier("label-size")
-                Toggle("Stronger outlines",isOn:binding(\.appearance.strongOutlines)).accessibilityIdentifier("appearance-strong-outlines")
-                help(String(localized:"Larger labels apply to the switcher. Reduce Transparency or Increase Contrast in macOS replaces glass with solid surfaces."))
             }.disabled(preferences.readOnly)
         }
     }
@@ -1038,10 +1089,10 @@ private struct SettingsView: View {
     }
     private var browsers: some View {
         VStack(alignment:.leading,spacing:16) {
-            group(String(localized:"Tab inclusion")) {
+            group(String(localized:"Tabs to show")) {
                 Toggle("Include browser tabs",isOn:binding(\.browsers.enabled)).disabled(preferences.readOnly)
-                Picker("Tab range",selection:binding(\.browsers.range)) { Text("All included browsers").tag(BrowserRange.all); Text("Active browser").tag(BrowserRange.activeBrowser); Text("Active browser window").tag(BrowserRange.activeWindow) }.disabled(!doc.browsers.enabled || preferences.readOnly).accessibilityIdentifier("browser-range")
-                Picker("Use tabs from",selection:binding(\.browsers.automatic)) { Text("All available browsers").tag(true); Text("Choose browsers…").tag(false) }.disabled(!doc.browsers.enabled || preferences.readOnly).accessibilityIdentifier("browser-source")
+                settingRow(String(localized:"Show tabs from")) { Picker("Show tabs from",selection:binding(\.browsers.range)) { Text("All included browsers").tag(BrowserRange.all); Text("Active browser").tag(BrowserRange.activeBrowser); Text("Active browser window").tag(BrowserRange.activeWindow) }.disabled(!doc.browsers.enabled || preferences.readOnly).accessibilityIdentifier("browser-range") }
+                settingRow(String(localized:"Browsers")) { Picker("Browsers",selection:binding(\.browsers.automatic)) { Text("All available browsers").tag(true); Text("Choose browsers…").tag(false) }.disabled(!doc.browsers.enabled || preferences.readOnly).accessibilityIdentifier("browser-source") }
                 if !doc.browsers.enabled {
                     help(String(localized:"Browser tabs are hidden. Window and app switching remains available, and your browser choices are kept."))
                 } else if doc.browsers.range == .all {
@@ -1050,8 +1101,8 @@ private struct SettingsView: View {
                     help(doc.browsers.range == .activeWindow ? String(localized:"Show tabs from the active window of the browser you are using when you open Tabnax. If you are using another app, no browser tabs appear.") : String(localized:"Show tabs from the browser you are using when you open Tabnax. If you are using another app, no browser tabs appear."))
                 }
                 if doc.browsers.enabled && !doc.browsers.automatic && doc.browsers.selected.isEmpty {
-                    Label("No browsers selected. Choose at least one below to show tabs.",systemImage:"exclamationmark.circle")
-                        .font(.system(size:12)).foregroundStyle(Color.orange).fixedSize(horizontal:false,vertical:true)
+                    statusLabel(String(localized:"No browsers selected. Choose at least one below to show tabs."),symbol:"exclamationmark.circle",color:.orange)
+                        .font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
                         .accessibilityIdentifier("browser-selection-empty")
                 }
             }
@@ -1172,30 +1223,36 @@ func shortcutTitle(_ activation: ActivationPreferences) -> String {
     @State private var editing: UUID?
     private var proposed: TitleRule { TitleRule(id: editing ?? UUID(), bundleID: titleBundle, pattern: pattern, match: match) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 16) {
+            if !model.appError.isEmpty {
+                Label(model.appError, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             appList(exception: false)
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Window and tab titles").font(.headline)
-                Text("Rules affect individual native-window and browser-tab titles. App rows and sibling windows stay available. A tab is matched by its own title, not its browser window’s title.").font(.caption).foregroundStyle(.secondary)
+            SettingsGroup(title: String(localized: "Hidden titles")) {
+                note(String(localized: "Hide a window or tab by its title. The app’s other windows stay available."))
                 ForEach(preferences.document.exclusions.titles) { rule in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(rule.match.title): \(rule.pattern)").font(.system(size: 12, weight: .medium)).textSelection(.enabled)
-                        Text(rule.bundleID.isEmpty ? "All apps" : rule.bundleID).font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Button("Edit") { editing = rule.id; titleBundle = rule.bundleID; pattern = rule.pattern; match = rule.match }
-                                .accessibilityLabel("Edit title rule \(rule.pattern)")
-                            Button("Remove") { model.change { $0.exclusions.titles.removeAll { $0.id == rule.id } } }
-                                .accessibilityIdentifier("remove-title-\(rule.pattern)")
-                                .accessibilityLabel("Remove title rule \(rule.pattern)")
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(rule.match.title): \(rule.pattern)").font(.system(size: 12, weight: .medium)).textSelection(.enabled)
+                            Text(rule.bundleID.isEmpty ? "All apps" : rule.bundleID).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        Button("Edit") { editing = rule.id; titleBundle = rule.bundleID; pattern = rule.pattern; match = rule.match }
+                            .accessibilityLabel("Edit title rule \(rule.pattern)")
+                        Button("Remove") { model.change { $0.exclusions.titles.removeAll { $0.id == rule.id } } }
+                            .accessibilityIdentifier("remove-title-\(rule.pattern)")
+                            .accessibilityLabel("Remove title rule \(rule.pattern)")
                     }
                 }
-                TextField("Bundle ID (empty for all apps)", text: $titleBundle).textFieldStyle(.roundedBorder).accessibilityIdentifier("title-rule-bundle")
                 Picker("Match", selection: $match) { ForEach(TitleMatch.allCases, id: \.self) { Text($0.title).tag($0) } }.accessibilityIdentifier("title-rule-match")
                 TextField("Title pattern", text: $pattern).textFieldStyle(.roundedBorder).accessibilityIdentifier("title-rule-pattern")
-                Text("Case-insensitive; spaces and accents are significant. Contains finds literal text; Equals matches the whole title. Wildcard matches the whole title: * = zero or more characters, ? = one character. Escape *, ? or \\ with \\. Other punctuation is literal; regular expressions are not supported.").font(.caption).foregroundStyle(.secondary)
-                if let error = proposed.validationError { Text(error).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("title-rule-error") }
+                if match == .wildcard {
+                    note(String(localized: "* stands for any text and ? for one character; the pattern must match the whole title. Write \\*, \\? or \\\\ for the characters themselves."))
+                }
+                TextField("Bundle ID (empty for all apps)", text: $titleBundle).textFieldStyle(.roundedBorder).accessibilityIdentifier("title-rule-bundle")
+                if !pattern.isEmpty || !titleBundle.isEmpty || editing != nil, let error = proposed.validationError {
+                    note(error).accessibilityIdentifier("title-rule-error")
+                }
                 HStack {
                     Button(editing == nil ? "Add title rule" : "Save title rule") {
                         let rule = proposed
@@ -1208,25 +1265,25 @@ func shortcutTitle(_ activation: ActivationPreferences) -> String {
                     if editing != nil { Button("Cancel edit") { editing = nil; pattern = ""; titleBundle = "" } }
                 }
             }
-            Divider()
             appList(exception: true)
-            if !model.appError.isEmpty { Text(model.appError).font(.caption).foregroundStyle(.red) }
-            Text("Rules save immediately and support Undo. Exclusions preserve reserved letters. Apps without bundle IDs can use all-app title rules, but cannot have app exclusions or shortcut exceptions. Saved bundle IDs remain in these lists when an app is closed, moved or uninstalled.").font(.caption).foregroundStyle(.secondary)
+            note(String(localized: "Changes save immediately and can be undone. To hide minimized windows or hidden apps’ windows, use General → Windows."))
         }.disabled(preferences.readOnly)
+    }
+    /// Verbatim, because Markdown parsing would swallow the backslashes and asterisks.
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
     private func appList(exception: Bool) -> some View {
         let rules = exception ? preferences.document.exclusions.shortcutExceptions : preferences.document.exclusions.apps
         let field = exception ? $exceptionBundle : $appBundle
         let prefix = exception ? "shortcut-exception" : "app-exclusion"
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(exception ? "Foreground shortcut exceptions" : "Excluded apps").font(.headline)
-            Text(exception ? "Let VMs, remote desktops and games receive the original activation shortcuts while foreground. This is independent of visibility. Tabnax releases its fallback hotkey registration until you switch away. The menu can still open the switcher." : "Hide every window, tab, app row and direct launch target owned by these bundle IDs. Matching is exact and case-sensitive; display names are not used.")
-                .font(.caption).foregroundStyle(.secondary)
+        return SettingsGroup(title: exception ? String(localized: "Apps that keep their own shortcuts") : String(localized: "Hidden apps")) {
+            note(exception ? String(localized: "While one of these apps is in front, Tabnax’s shortcuts are off, which helps with virtual machines, remote desktops and games. You can still open the switcher from the menu bar.") : String(localized: "These apps, their windows and their tabs never appear in the switcher."))
             ForEach(rules) { rule in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
                         if !rule.name.isEmpty { Text(rule.name).font(.system(size: 12, weight: .medium)) }
-                        Text(rule.bundleID).font(.caption).textSelection(.enabled)
+                        Text(rule.bundleID).font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     Spacer()
                     Button("Remove") {
@@ -1234,18 +1291,21 @@ func shortcutTitle(_ activation: ActivationPreferences) -> String {
                             if exception { $0.exclusions.shortcutExceptions.removeAll { $0.bundleID == rule.bundleID } }
                             else { $0.exclusions.apps.removeAll { $0.bundleID == rule.bundleID } }
                         }
-                    }.accessibilityIdentifier("remove-\(prefix)-\(rule.bundleID)").accessibilityLabel("Remove \(rule.bundleID) from \(exception ? "shortcut exceptions" : "excluded apps")")
+                    }.accessibilityIdentifier("remove-\(prefix)-\(rule.bundleID)").accessibilityLabel("Remove \(rule.bundleID) from \(exception ? "apps that keep their own shortcuts" : "hidden apps")")
                 }
             }
             Button("Choose application…") { model.chooseRuleApplication(exception: exception) }.accessibilityIdentifier("choose-\(prefix)")
-            TextField("Bundle ID, including a closed or uninstalled app", text: field).textFieldStyle(.roundedBorder).accessibilityIdentifier("\(prefix)-bundle")
-            if !field.wrappedValue.isEmpty && !AppRule.validBundleID(field.wrappedValue) {
-                Text("Use letters, digits, dots, hyphens or underscores; no spaces.").font(.caption).foregroundStyle(.secondary)
+            note(String(localized: "Or enter a bundle ID, such as com.apple.Safari"))
+            HStack(spacing: 8) {
+                TextField("Bundle ID", text: field).textFieldStyle(.roundedBorder).accessibilityIdentifier("\(prefix)-bundle")
+                Button(exception ? "Add app" : "Hide app") {
+                    model.addAppRule(bundleID: field.wrappedValue, exception: exception)
+                    if model.appError.isEmpty { field.wrappedValue = "" }
+                }.fixedSize().disabled(!AppRule.validBundleID(field.wrappedValue) || rules.contains { $0.bundleID == field.wrappedValue }).accessibilityIdentifier("add-\(prefix)")
             }
-            Button(exception ? "Add shortcut exception" : "Add app exclusion") {
-                model.addAppRule(bundleID: field.wrappedValue, exception: exception)
-                if model.appError.isEmpty { field.wrappedValue = "" }
-            }.disabled(!AppRule.validBundleID(field.wrappedValue) || rules.contains { $0.bundleID == field.wrappedValue }).accessibilityIdentifier("add-\(prefix)")
+            if !field.wrappedValue.isEmpty && !AppRule.validBundleID(field.wrappedValue) {
+                note(String(localized: "Use letters, digits, dots, hyphens or underscores; no spaces."))
+            }
         }
     }
 }

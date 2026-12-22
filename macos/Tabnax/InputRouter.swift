@@ -197,6 +197,8 @@ final class InputRouter: @unchecked Sendable {
         Trace.log.info("perf: activationStatePrepared session=\(trace.session, privacy: .public) t=\(preparedAt, privacy: .public) preparation=\(preparedAt-trace.recognizedAt, privacy: .public)")
         return onPrevious
     }
+    /// How many tiles the presenter fits in a Reel row, so Up and Down can follow what is drawn.
+    func configureColumns(_ columns: Int) { perform { [self] in state.gridColumns = columns } }
     func configureMode(_ mode: DisplayMode) { perform { [self] in state.configure(mode: mode); publish() } }
     func open() { perform { [self] in
         let trace = recognizeActivation(source: "programmatic")
@@ -519,7 +521,8 @@ final class InputRouter: @unchecked Sendable {
                 if effect != .none { apply(effect) }
             } else if repeated, state.active, state.query == nil, code == 48 || code == 125 || code == 126 {
                 let heldFlags = event.flags.intersection(Shortcut.relevant)
-                let key: SelectionKey = code == 126 || heldFlags.contains(.maskShift) ? .previous : .next
+                let back = code == 126 || heldFlags.contains(.maskShift)
+                let key: SelectionKey = code == 48 ? (back ? .previous : .next) : .vertical(back ? -1 : 1)
                 restoredWhileHeld = nil
                 cycledWhileHeld = heldFlags.intersection(shortcut.modifiers) == shortcut.modifiers
                 apply(state.handle(key, repeated: true))
@@ -596,7 +599,8 @@ final class InputRouter: @unchecked Sendable {
         if Self.isQuitShortcut(code: code, flags: flags, activation: shortcut.modifiers) {
             ownership.claim(code); performAction(.quitApplication); return nil
         }
-        if settings.windowActionsEnabled, let action = WindowActionShortcut.action(code: code, flags: flags, activation: shortcut.modifiers) {
+        if settings.windowActionsEnabled, let action = WindowActionShortcut.action(code: code, flags: flags, activation: shortcut.modifiers),
+           !Self.labelWins(typedLetter(code, event), in: state, flags: flags, activation: shortcut.modifiers) {
             ownership.claim(code); performShortcutAction(action); return nil
         }
         if flags.intersection(shortcut.modifiers) != shortcut.modifiers {
@@ -625,19 +629,14 @@ final class InputRouter: @unchecked Sendable {
         case _ where retrigger && code != 48: key = .next
         case 53: key = .escape
         case 51: key = .backspace
-        case 48, 125: key = flags.contains(.maskShift) ? .previous : .next
-        case 126: key = .previous
+        case 48: key = flags.contains(.maskShift) ? .previous : .next
+        case 125: key = .vertical(flags.contains(.maskShift) ? -1 : 1)
+        case 126: key = .vertical(-1)
         case 123: key = .lateral(-1)
         case 124: key = .lateral(1)
         case 36, 76: key = .enter
         case 44: key = .beginSearch
-        default:
-            if settings.selection.interpretation == .characters {
-                let text = NSEvent(cgEvent:event)?.charactersIgnoringModifiers?.lowercased() ?? ""
-                // Fixed app letters and overflow prefixes may be outside the user's
-                // alphabet. Accept the same A–Z address vocabulary as physical input.
-                key = text.utf8.count == 1 && text.utf8.allSatisfy { (97...122).contains($0) } ? .letter(text) : nil
-            } else { key = Self.letters[code].map { .letter($0) } }
+        default: key = typedLetter(code, event).map { .letter($0) }
         }
         guard let key else {
             // A stray key must neither close the switcher nor leak into the app underneath.
@@ -646,12 +645,27 @@ final class InputRouter: @unchecked Sendable {
             ownership.claim(code); return nil
         }
         switch key {
-        case .next, .previous, .lateral: cycledWhileHeld = flags.intersection(shortcut.modifiers) == shortcut.modifiers
+        case .next, .previous, .lateral, .vertical: cycledWhileHeld = flags.intersection(shortcut.modifiers) == shortcut.modifiers
         default: cycledWhileHeld = false
         }
         restoredWhileHeld = nil
         actionPreviewSuspended = false
         ownership.claim(code); apply(state.handle(key)); return nil
+    }
+    private func typedLetter(_ code: UInt16, _ event: CGEvent) -> String? {
+        guard bridge.withValue({ $0.settings.selection.interpretation }) == .characters else { return Self.letters[code] }
+        let text = NSEvent(cgEvent:event)?.charactersIgnoringModifiers?.lowercased() ?? ""
+        // Fixed app letters and overflow prefixes may be outside the user's
+        // alphabet. Accept the same A–Z address vocabulary as physical input.
+        return text.utf8.count == 1 && text.utf8.allSatisfy { (97...122).contains($0) } ? text : nil
+    }
+    /// With a Command shortcut held down, ⌘M is both "type M" and "minimize". A letter that
+    /// labels something selects it; acting on the highlighted window instead would change
+    /// one the user never aimed at. Unused letters and the ⌘. menu still reach the action.
+    static func labelWins(_ letter: String?, in state: SelectionState, flags: CGEventFlags, activation: CGEventFlags) -> Bool {
+        guard let letter, activation.contains(.maskCommand),
+              flags.intersection(Shortcut.relevant).subtracting(activation).isEmpty else { return false }
+        return state.claimsLetter(letter)
     }
     private func sideMatches(_ flags: CGEventFlags, activation: ActivationPreferences) -> Bool {
         let shortcut = Shortcut(keyCode: activation.keyCode, modifiers: CGEventFlags(rawValue: activation.modifiers))

@@ -112,7 +112,7 @@ private func orderingFixture() -> CatalogueSnapshot {
             latest.suppressedIDs = [original.windows[0].id]
             state.update(state.snapshot.reconcilingLive(latest))
             #expect(!state.targets.contains { $0.id == original.windows[0].id })
-            #expect(state.foldFamilies.filter(\.isRunning).map(\.id) == (order == .recent ? [original.apps[1].id, original.apps[0].id] : [original.apps[0].id, original.apps[1].id]))
+            #expect(state.foldFamilies.filter(\.isRunning).map(\.id) == (order == .recent || mode == .reel ? [original.apps[1].id, original.apps[0].id] : [original.apps[0].id, original.apps[1].id]))
             state.cancel(); state.update(latest); state.open()
             #expect(state.focusHistory == latest.history)
             #expect(state.targets.contains { $0.id == latest.windows.last?.id })
@@ -150,4 +150,61 @@ private func orderingFixture() -> CatalogueSnapshot {
         object["traversalOrder"] = value
         #expect(try decoder.decode(SettingsDocument.self, from: JSONSerialization.data(withJSONObject: object)).traversalOrder == .stable)
     }
+}
+
+@Test func reelIsAlwaysAFlatRecencyStripWithWrappingLateralMovement() {
+    let s = orderingFixture(), w = s.windows
+    for order in TraversalOrder.allCases {
+        var state = SelectionState(); state.configure(mode: .reel); state.configure(ordering: order); state.update(s); state.open()
+        let recent = [s.history.current].compactMap { $0 } + s.history.recent
+        let expected = recent.filter { id in w.contains { $0.id == id } }
+        #expect(Array(state.displayTargets.map(\.id).prefix(expected.count)) == expected)
+        let items = state.navigationItems
+        _ = state.handle(.highlight(items[0].action))
+        _ = state.handle(.lateral(1)); #expect(state.highlightedAction == items[1].action)
+        _ = state.handle(.lateral(-1)); _ = state.handle(.lateral(-1)); #expect(state.highlightedAction == items.last?.action)
+        _ = state.handle(.lateral(1), repeated: true); #expect(state.highlightedAction == items[0].action)
+    }
+}
+
+@Test func reelGrowsByColumnsThenRows() {
+    let few = SwitcherGeometry.size(mode: .reel, count: 1), full = SwitcherGeometry.size(mode: .reel, count: 12), wrapped = SwitcherGeometry.size(mode: .reel, count: 13)
+    #expect(few.width < full.width); #expect(few.height == full.height)
+    #expect(wrapped.width == full.width); #expect(wrapped.height > full.height)
+}
+
+private func reelState(_ addresses: [String], columns: Int, history: FocusHistory = .init()) -> SelectionState {
+    let windows = addresses.map { Target(id: .init(process: UUID(), window: UUID()), app: "App", title: $0, address: $0) }
+    var state = SelectionState(); state.configure(mode: .reel); state.gridColumns = columns
+    state.update(.init(windows: windows, allocated: Set(addresses), history: history)); state.open()
+    return state
+}
+
+@Test func reelVerticalMovementKeepsItsColumnAndWrapsRows() {
+    var state = reelState(["a", "b", "c", "d", "e"], columns: 3)
+    let ids = state.displayTargets.map(\.id)
+    _ = state.handle(.highlight(.target(ids[1])))
+    _ = state.handle(.vertical(1)); #expect(state.highlightedAction == .target(ids[4]))
+    _ = state.handle(.vertical(1), repeated: true); #expect(state.highlightedAction == .target(ids[1]))
+    // The short last row has no third tile, so the nearest one is used.
+    _ = state.handle(.highlight(.target(ids[2])))
+    _ = state.handle(.vertical(-1)); #expect(state.highlightedAction == .target(ids[4]))
+}
+
+@Test func reelVerticalMovementInOneRowMovesAlongTheStrip() {
+    var state = reelState(["a", "b", "c"], columns: 12)
+    let ids = state.displayTargets.map(\.id)
+    _ = state.handle(.highlight(.target(ids[0])))
+    _ = state.handle(.vertical(1)); #expect(state.highlightedAction == .target(ids[1]))
+    _ = state.handle(.vertical(-1)); #expect(state.highlightedAction == .target(ids[0]))
+}
+
+@Test func displayedLettersAreClaimedOnlyWhileTheyCanBeTyped() {
+    var state = reelState(["m", "pj"], columns: 12)
+    #expect(state.claimsLetter("m")); #expect(state.claimsLetter("p"))
+    #expect(!state.claimsLetter("w")); #expect(!state.claimsLetter("j"))
+    _ = state.handle(.letter("p"))
+    #expect(state.claimsLetter("j")); #expect(!state.claimsLetter("m"))
+    _ = state.handle(.beginSearch); #expect(!state.claimsLetter("j"))
+    state.cancel(); #expect(!state.claimsLetter("m"))
 }

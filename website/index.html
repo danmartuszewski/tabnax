@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#f6f7f0" />
     <meta
       name="description"
-      content="A little shortcut. A lot more flow. Tabnax brings your Mac’s windows, browser tabs and apps together, with stable letters and four ways to switch. Try the interactive demo."
+      content="A little shortcut. A lot more flow. Tabnax brings your Mac’s windows, browser tabs and apps together, with stable letters and five ways to switch. Try the interactive demo."
     />
     <title>Tabnax — A little shortcut. A lot more flow.</title>
     <link rel="icon" href="assets/tabnax-icon.png" type="image/png" />
@@ -101,6 +101,9 @@
               </button>
               <button type="button" data-mode="fold" aria-pressed="false">
                 <span class="mode-symbol" aria-hidden="true">◫</span>Fold
+              </button>
+              <button type="button" data-mode="reel" aria-pressed="false">
+                <span class="mode-symbol" aria-hidden="true">▭</span>Reel
               </button>
             </div>
             <button
@@ -428,7 +431,7 @@
             </h2>
           </div>
           <p>
-            Six focused settings panes. A preview that uses the actual switcher.
+            Focused settings panes. A preview that uses the actual switcher.
             Every detail, right where you expect it.
           </p>
         </div>
@@ -441,17 +444,16 @@
             >
               <button type="button" data-pane="general" aria-pressed="false">
                 General</button
+              ><button type="button" data-pane="position" aria-pressed="false">
+                Layout</button
+              ><button type="button" data-pane="appearance" aria-pressed="true">
+                Appearance</button
               ><button type="button" data-pane="letters" aria-pressed="false">
                 Letters</button
               ><button type="button" data-pane="apps" aria-pressed="false">
-                Apps</button
-              ><button type="button" data-pane="position" aria-pressed="false">
-                Position</button
-              ><button type="button" data-pane="appearance" aria-pressed="true">
-                Appearance</button
+                App letters</button
               ><button type="button" data-pane="browsers" aria-pressed="false">
-                Browser tabs
-              </button>
+                Browser tabs</button>
             </div>
             <button
               type="button"
@@ -471,7 +473,7 @@
             >
               <img
                 id="settings-image"
-                src="assets/native/appearance-light.png?v=tabnax-samples"
+                src="assets/native/appearance-light.png?v=settings-2026-12"
                 alt="Native Tabnax Appearance settings in light mode, showing six theme choices and the live switcher preview"
                 width="960"
                 height="820"
@@ -479,7 +481,7 @@
                 decoding="async"
               /></button
             ><span class="capture-tag"
-              ><span class="live-dot"></span> ACTUAL NATIVE APP · SEPTEMBER
+              ><span class="live-dot"></span> ACTUAL NATIVE APP · DECEMBER
               2026</span
             >
           </div>
@@ -584,10 +586,11 @@
               >
             </summary>
             <p>
-              The playground is a browser simulation of the current four layouts
+              The playground is a browser simulation of the current five layouts
               and selected features. It cannot switch real windows or launch
               apps. The settings gallery and “native view” images are actual
-              app-owned renders from the September 20, 2026 reviews. Glass in
+              app-owned renders. The settings gallery and Reel are from December
+              2026, and the other layouts from September 2026. Glass in
               the playground is a CSS approximation.
             </p>
           </details>
@@ -630,7 +633,7 @@
         />tabnax</a
       ><span>A little less switching. A little more doing.</span>
       <div>
-        <a href="#playground">Explore the four layouts ↗</a
+        <a href="#playground">Explore the five layouts ↗</a
         ><a href="guide.html">Build &amp; browser guide ↗</a>
       </div>
     </footer>

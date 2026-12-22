@@ -24,6 +24,7 @@ async (page) => {
     "beacons",
     "canopy",
     "fold",
+    "reel",
   ]) {
     await mode(name);
     check(await page.locator("#switcher").isVisible(), name + " opens");
@@ -231,6 +232,7 @@ async (page) => {
       "beacons",
       "canopy",
       "fold",
+      "reel",
     ]) {
       await mode(name);
       const bounds = await page.evaluate(() => {

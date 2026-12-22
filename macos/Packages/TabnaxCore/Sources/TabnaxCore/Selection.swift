@@ -8,7 +8,7 @@ public struct TargetID: Hashable, Sendable, Codable {
     public init(process: UUID, window: UUID? = nil) { self.process = process; self.window = window }
 }
 public enum DisplayMode: String, Sendable, CaseIterable, Codable {
-    case shore, beacons, canopy, fold
+    case shore, beacons, canopy, fold, reel
     public var title: String { rawValue.capitalized }
     public var usesGeometry: Bool { self == .beacons }
     /// Reads a saved layout name, carrying retired layouts over to their closest replacement:
@@ -23,10 +23,11 @@ public enum DisplayMode: String, Sendable, CaseIterable, Codable {
     }
     public var explanation: String {
         switch self {
-        case .shore: "A compact list of windows, tabs and apps."
-        case .beacons: "Letters beside visible windows, with everything else in a list."
-        case .canopy: "Windows and tabs grouped into app columns."
-        case .fold: "Choose an app, then a window. Apps with just one window select directly."
+        case .shore: "A compact list. Good for most people."
+        case .beacons: "Letters appear on the windows themselves; everything else is in a list."
+        case .canopy: "Apps in columns, with their windows and tabs underneath."
+        case .fold: "Pick an app, then one of its windows. Apps with one window open right away."
+        case .reel: "Large icons in a row, most recent first, like Command–Tab."
         }
     }
 }
@@ -212,6 +213,8 @@ public enum SelectionKey: Equatable, Sendable {
     case navigate(Int), highlight(NavigationAction), letter(String), escape, dismiss, backspace, next, previous, enter, prefix(String), beginSearch, query(String)
     /// Left (-1) or right (+1) arrow. Its meaning follows the mode's layout.
     case lateral(Int)
+    /// Up (-1) or down (+1) arrow: a row in a wrapped Reel, one item everywhere else.
+    case vertical(Int)
 }
 internal final class DerivedMemo: Sendable {
     struct Values { var navigationItems: [NavigationItem]?; var displayMatches: [Target]?; var displayTargets: [Target]? }
@@ -235,6 +238,8 @@ public struct SelectionState: Equatable, Sendable {
     public private(set) var snapshot = CatalogueSnapshot() { didSet { derived = .init() } }
     public init() {}
     public private(set) var ordering: TraversalOrder = .stable { didSet { derived = .init() } }
+    /// Tiles per row in Reel, reported by the presenter, which alone knows the display's width.
+    public var gridColumns = 1
     public private(set) var openingHistory = FocusHistory() { didSet { derived = .init() } }
     /// Preview and group selection share the history captured on opening.
     public var focusHistory: FocusHistory { active ? openingHistory : snapshot.history }
@@ -255,11 +260,13 @@ public struct SelectionState: Equatable, Sendable {
         guard !active else { return } // Settings take effect on the next opening.
         self.ordering = ordering
     }
+    /// Reel is a recency strip by definition; the other layouts follow the chosen order.
+    private var sessionOrder: TraversalOrder { mode == .reel ? .recent : ordering }
     private mutating func captureOrder() {
-        targets = ordering.sorted(Self.leaves(snapshot, mode: mode), history: snapshot.history)
+        targets = sessionOrder.sorted(Self.leaves(snapshot, mode: mode), history: snapshot.history)
         targetRanks = Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($1.id, $0) })
         let childOwners = Set(targets.filter { $0.id.window != nil }.map(\.groupOwner))
-        let owners = ordering == .stable ? (mode == .fold ? snapshot.apps : targets)
+        let owners = sessionOrder == .stable ? (mode == .fold ? snapshot.apps : targets)
             : targets.filter { $0.id.window != nil || !childOwners.contains($0.groupOwner) }
         ownerRanks = Dictionary(owners.enumerated().map { ($1.groupOwner, $0) }, uniquingKeysWith: { first, _ in first })
     }
@@ -304,7 +311,7 @@ public struct SelectionState: Equatable, Sendable {
         switch mode {
         case .canopy, .fold: true
         case .shore: ordering != .recent
-        case .beacons: false
+        case .beacons, .reel: false
         }
     }
     private func arranged(_ visible: [Target]) -> [Target] {
@@ -383,6 +390,9 @@ public struct SelectionState: Equatable, Sendable {
             }
             if let index { return index }
         }
+        // Reel promises the previous window beside the current one. Right after launch that is
+        // not known yet, so start on the neighbour instead of on the window already in use.
+        if mode == .reel, items.count > 1, let current = focusHistory.current, items[0].action == .target(current) { return 1 }
         return nil
     }
     /// Drops the typed prefix. Fold goes back to the app it was showing; other layouts go back
@@ -416,7 +426,7 @@ public struct SelectionState: Equatable, Sendable {
         }
     }
     /// Arrow keys across the layout: Fold steps into and out of an app, Canopy moves between
-    /// app columns, and Beacons steps through its plaques. A plain list ignores them.
+    /// app columns, Beacons steps through its plaques and Reel along its strip. A plain list ignores them.
     private mutating func moveLateral(_ direction: Int) -> SelectionEffect {
         guard query == nil, direction != 0 else { return .none }
         switch mode {
@@ -438,11 +448,38 @@ public struct SelectionState: Equatable, Sendable {
             let offset = cursor - start
             cursor = sizes[..<destination].reduce(0, +) + min(offset, sizes[destination] - 1)
             pointerFocus = nil; return .changed
-        case .beacons:
+        case .beacons, .reel:
             let count = navigationItems.count
             guard count > 0 else { return .none }
             pointerFocus = nil; cursor = (cursor + (direction > 0 ? 1 : count - 1)) % count; return .changed
         }
+    }
+    /// Up and Down in a wrapped Reel keep the column, passing over tiles that cannot be chosen.
+    private mutating func moveVertical(_ direction: Int, repeated: Bool) -> SelectionEffect {
+        let columns = max(1, gridColumns), tiles = displayTargets
+        guard mode == .reel, query == nil, tiles.count > columns,
+              let here = tiles.firstIndex(where: { highlightedAction == .target($0.id) }) else {
+            return handle(direction > 0 ? .next : .previous, repeated: repeated)
+        }
+        let stops = Dictionary(uniqueKeysWithValues: navigationItems.enumerated().map { ($1.action, $0) })
+        let rows = (tiles.count + columns - 1) / columns, column = here % columns
+        for step in 1..<rows {
+            let row = ((here / columns + direction * step) % rows + rows) % rows
+            let candidates = (row * columns..<min(tiles.count, (row + 1) * columns)).compactMap { tile in
+                stops[.target(tiles[tile].id)].map { (distance: abs(tile % columns - column), cursor: $0) }
+            }
+            if let nearest = candidates.min(by: { $0.distance < $1.distance }) {
+                pointerFocus = nil; cursor = nearest.cursor; return .changed
+            }
+        }
+        return .none
+    }
+    /// Whether a letter typed now belongs to a label, even one whose target has gone away.
+    public func claimsLetter(_ letter: String) -> Bool {
+        guard active, query == nil, letter.utf8.count == 1 else { return false }
+        if mode == .fold, prefix.isEmpty, case .branch(let code)? = highlightedAction,
+           targets.contains(where: { $0.address.hasPrefix(code + letter) }) { return true }
+        return targets.contains { $0.address.hasPrefix(prefix + letter) }
     }
     public mutating func handle(_ key: SelectionKey, repeated: Bool = false) -> SelectionEffect {
         guard active else { return .none }
@@ -452,6 +489,7 @@ public struct SelectionState: Equatable, Sendable {
             // Fold's Left and Right enter and leave an app, which is not movement along a list.
             return repeated && mode == .fold ? .none : moveLateral(direction)
         }
+        if case .vertical(let direction) = key { return moveVertical(direction, repeated: repeated) }
         if repeated, key != .next, key != .previous { return .none }
         // Captured before the highlight is cleared below: Fold's left list keeps an app
         // highlighted (by cursor or hover) without committing it to `prefix`, so a typed
@@ -474,7 +512,7 @@ public struct SelectionState: Equatable, Sendable {
             // Hover re-reports the row it is already on; that must not cost a full re-render.
             if pointerFocus == nil, cursor == index { return .none }
             pointerFocus = nil; cursor = index; return .changed
-        case .lateral: return .none // Handled above.
+        case .lateral, .vertical: return .none // Handled above.
         case .navigate(let steps): cursor = max(0,min(max(0,navigationCount-1),cursor+steps)); return .changed
         case .dismiss: cancel(); return .cancelled
         case .beginSearch: query = ""; prefix = ""; refreshSearch(); cursor = openingIndex ?? 0; return .changed

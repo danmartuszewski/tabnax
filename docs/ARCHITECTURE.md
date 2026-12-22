@@ -9,7 +9,7 @@ Tabnax is a menu-bar application built with AppKit for switcher panels and Swift
 | `WindowCatalogue` | Public AX window discovery and process/window lifetime identity. |
 | `BrowserCatalogue`, `BrowserBridge`, `BrowserTransport` | Browser adapters, connection status, bounded local protocol. |
 | `FocusCoordinator` | Exact window/tab selection with follow-up identity confirmation. |
-| `ModePresenter` | Four native layout renderers, retained views, preview rendering. |
+| `ModePresenter` | Five native layout renderers, retained views, preview rendering. |
 | `SettingsController`, `SettingsDesign` | Seven settings panes, drafts, scoped resets, native preview. |
 | `TabnaxCore` | Settings, address books, navigation, app assignments, themes, layouts, browser protocol. |
 
@@ -56,7 +56,7 @@ See the [feature inventory](PRODUCT.md) for current capabilities and the [native
 
 ## Traversal ordering and observed focus
 
-`TraversalOrder` is a schema-v1 additive preference: new settings start with `recent`, while saved documents with missing/unknown/malformed values decode as `stable`. `SelectionState.open()` sorts already-labelled leaves by the chosen policy, then captures target, owner and address-branch ranks separately from `TargetID` and address books. `update()` keeps those ranks while reconciling metadata/availability; group ranks survive removal of their original first child. New identities are held out by the existing `reconcilingLive` boundary. Search reranks by score with the frozen sequence as its tie-breaker. Grouped layouts use the first ordered child for group rank, while childless app rows retain their own sorted position. Shore under `recent` is not grouped: it is one flat recency list. Apps get a row only when they have no listed window or tab. Saved `lattice` and `relay` layouts load as Canopy and Shore; other unknown layout names still fail decoding so the document is preserved.
+`TraversalOrder` (**Window order** in Settings) is a schema-v1 additive preference: new settings start with `recent`, while saved documents with missing/unknown/malformed values decode as `stable`. `SelectionState.open()` sorts already-labelled leaves by the chosen policy, then captures target, owner and address-branch ranks separately from `TargetID` and address books. `update()` keeps those ranks while reconciling metadata/availability; group ranks survive removal of their original first child. New identities are held out by the existing `reconcilingLive` boundary. Search reranks by score with the frozen sequence as its tie-breaker. Grouped layouts use the first ordered child for group rank, while childless app rows retain their own sorted position. Shore under `recent` is not grouped: it is one flat recency list. Apps get a row only when they have no listed window or tab. Saved `lattice` and `relay` layouts load as Canopy and Shore; other unknown layout names still fail decoding so the document is preserved.
 
 Presentation and keyboard navigation share ordered target sequences. Beacons' optional-order/search bank preserves the flat traversal subsequence across target kinds; plaques remain spatial. Closed app launchers stay addressable but have no invisible traversal stop. Native field-editor, accessibility press and exact focus identity paths are unchanged.
 

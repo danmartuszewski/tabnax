@@ -21,7 +21,7 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 - **Go straight to a destination.** Stable, prefix-free addresses select on the final keypress. Choose ergonomic letter sets, initials, or pairs; use search when you need it.
 - **Bring windows, tabs, and apps together.** Search titles and browser context, activate apps, restore minimized windows, and request normal app quitting.
 - **Keep your app shortcuts.** Assign persistent app letters and optionally launch assigned apps when they are closed.
-- **Choose one of four layouts.** Switch between a compact recent-first list, window plaques, app columns, and app families.
+- **Choose one of five layouts.** Switch between a compact recent-first list, window plaques, app columns, app families, and a strip of large icons.
 - **Make it fit your Mac.** Configure the activation shortcut, press/hold behavior, optional mouse selection, display, and per-layout placement.
 - **Make it yours.** Six themes, System/Light/Dark appearance, larger labels, stronger outlines, and native glass with accessibility fallbacks.
 - **See changes before applying them.** Six settings panes share the actual native preview renderer, with explicit letter drafts, scoped resets, and Undo.
@@ -33,10 +33,11 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 | **[Beacons](website/assets/native/mode-beacons.png)** | Letters beside visible windows, with a fallback bank for other targets. |
 | **[Canopy](website/assets/native/mode-canopy.png)** | App columns containing their windows and tabs. |
 | **[Fold](website/assets/native/mode-fold.png)** | Choose an app prefix, then a child window or tab. |
+| **[Reel](website/assets/native/mode-reel.png)** | A Command–Tab-style strip of large icons, most recently used first. |
 
 ![Tabnax’s native Appearance settings with a live preview](website/assets/native/appearance-light.png)
 
-The images show app-owned native views with sample data. The website provides a separate interactive simulation of all four layouts.
+The images show app-owned native views with sample data. The website provides a separate interactive simulation of all five layouts.
 
 ## Install
 
@@ -64,7 +65,7 @@ Why the extra step: releases are signed with the project's own certificate but a
 ### First launch
 
 1. Tabnax lives in the menu bar and opens its Settings on first launch. Click **Allow access…** and turn Tabnax on in **System Settings → Privacy & Security → Accessibility**. It needs this to list and focus windows.
-2. Hold **Command** and press **Tab** to open the switcher, then type a letter while still holding Command. A quick ⌘Tab jumps back to your previous window. Prefer to keep the macOS app switcher? Choose **Use ⌃⌥ Space** in **Settings → General**, or record any shortcut. Layout and theme live in **Settings** too.
+2. Hold **Command** and press **Tab** to open the switcher, then type a letter while still holding Command. A quick ⌘Tab jumps back to your previous window. Prefer to keep the macOS app switcher? Choose **Use ⌃⌥ Space** in **Settings → General**, or record any shortcut. Choose a layout in **Settings → Layout** and a theme in **Settings → Appearance**.
 3. Browser tabs: Arc, Chrome, Edge and Brave work after you allow the macOS **Automation** prompt for each browser. Firefox, Zen and Safari need a companion extension; see [Browser connections](#browser-connections).
 
 Tabnax checks for updates with Sparkle and asks before checking automatically. Homebrew users can also run `brew upgrade --cask tabnax`.

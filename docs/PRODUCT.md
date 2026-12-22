@@ -8,7 +8,7 @@ Working across a busy Mac means remembering where something is: which app, which
 
 ## The product in one sentence
 
-A native macOS window and browser-tab switcher with stable letters, persistent app shortcuts, and four ways to see your workspace.
+A native macOS window and browser-tab switcher with stable letters, persistent app shortcuts, and five ways to see your workspace.
 
 It is built for people who move repeatedly between editors, browsers, documents, and communication tools. Keyboard addresses support direct selection; search and optional mouse controls support discovery when a destination is unfamiliar.
 
@@ -22,17 +22,17 @@ It is built for people who move repeatedly between editors, browsers, documents,
 | Windows | Exact AX identities, normal/minimized targets, restore on selection, Option restore, minimized badges. |
 | Apps | Running app targets, persistent app letters, optional launch of closed assigned apps, normal Command-Q quit request. |
 | Tabs | Approved Arc/Chrome/Edge/Brave adapters, Firefox/Zen/Safari companions, browser inclusion/ranges, private-tab exclusion. |
-| Layouts | Shore, Beacons, Canopy, Fold. All support windows, tabs, assigned app launching, and explicit search. |
+| Layouts | Shore, Beacons, Canopy, Fold, Reel. All support windows, tabs, assigned app launching, and explicit search. |
 | Mouse | Off, click selection, or click + wheel highlighting; wheel movement never commits. |
 | Placement | Shared display choice, per-layout nine-point anchor/inset, bounded placement frozen when opening. |
 | Appearance | Graphite, Tabnax, Sage, Iris, Frosted Glass, macOS Glass; light/dark/system; per-theme colors; readable keys; larger labels and stronger outlines. |
-| Settings | General, Letters, Apps, Position, Appearance, Browser tabs; native preview; shared letter drafts; Apply/Discard; scoped restores; Undo. |
+| Settings | General, Layout, Appearance, Letters, App letters, Hidden, Browser tabs; native preview; shared letter drafts; Apply/Discard; scoped restores; Undo. |
 | Startup | Menu bar presence and opt-in launch at login with observed system status. |
 | Data handling | Local preferences/processing; explicit permissions; no implemented analytics/cloud account; no screen capture requirement. |
 
 Detailed interactions and caveats live in the [native guide](../macos/README.md).
 
-## Four ways to switch
+## Five ways to switch
 
 | Mode | Presentation | Best suited to |
 | --- | --- | --- |
@@ -40,6 +40,7 @@ Detailed interactions and caveats live in the [native guide](../macos/README.md)
 | Beacons | Window-adjacent plaques plus a fallback bank. | The spatial desktop you already recognize. |
 | Canopy | Columns organized by app. | Related windows and tabs together. |
 | Fold | App prefix followed by a child letter. | App families with a compact initial view. |
+| Reel | Large icons side by side, always most recently used first, with a longer title for the highlighted one below. | Anyone at home with Command–Tab. |
 
 ![Native Canopy layout](../website/assets/native/mode-canopy.png)
 

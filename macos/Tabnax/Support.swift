@@ -107,6 +107,11 @@ struct Shortcut: Sendable, Equatable {
     @Published private(set) var document: SettingsDocument
     @Published private(set) var message = "Changes are saved automatically."
     @Published private(set) var canUndo = false
+    /// Set before `message`, whose change is what redraws the status line.
+    private(set) var messageIsError = false
+    /// Consecutive commits with one key are a single gesture and share an Undo checkpoint.
+    private var coalesceKey: String?
+    func endCoalescing() { coalesceKey = nil }
     private let defaults: UserDefaults
     @Published private(set) var searchMemory: SearchMemory?
     var onSearchMemoryChange: ((SearchMemory?) -> Void)?
@@ -115,7 +120,7 @@ struct Shortcut: Sendable, Equatable {
         searchMemory = document.rememberSearchChoices ? SearchMemory() : nil
         defaults.removeObject(forKey: Self.searchMemoryKey)
         onSearchMemoryChange?(searchMemory)
-        message = "Remembered search choices cleared."
+        report("Remembered search choices cleared.")
     }
     func saveSearchChoices(_ memory: SearchMemory) {
         // A delayed selection callback cannot repopulate memory after Clear/off/reset.
@@ -173,7 +178,7 @@ struct Shortcut: Sendable, Equatable {
         } else if !readOnly { defaults.removeObject(forKey: Self.searchMemoryKey) }
         if let loadError { message = loadError + " Saved data is preserved; settings are read-only." }
     }
-    @discardableResult func commit(_ candidate: SettingsDocument, message: String = "Saved", forceCheckpoint: Bool = false) -> Bool {
+    @discardableResult func commit(_ candidate: SettingsDocument, message: String = "Saved", forceCheckpoint: Bool = false, coalescing key: String? = nil) -> Bool {
         guard !readOnly else { return false }
         do {
             let checked = try candidate.validated()
@@ -181,24 +186,27 @@ struct Shortcut: Sendable, Equatable {
             let data = try JSONEncoder().encode(checked)
             let old = document
             try prepareCommit?(checked,old)
-            undoStack.append((old,captureRuntime?())); if undoStack.count > 20 { undoStack.removeFirst() }
+            if key == nil || key != coalesceKey {
+                undoStack.append((old,captureRuntime?())); if undoStack.count > 20 { undoStack.removeFirst() }
+            }
+            coalesceKey = key
             defaults.set(data,forKey:"settingsDocument.v1")
-            document = checked; canUndo = true; self.message = message
+            document = checked; canUndo = true; report(message)
             applySearchConsent()
             onChange?(checked,old)
             return true
-        } catch { self.message = error.localizedDescription; return false }
+        } catch { report(error.localizedDescription,isError:true); return false }
     }
     func undo() {
         guard !readOnly, let (old,restore) = undoStack.last, let data = try? JSONEncoder().encode(old) else { return }
-        do { try prepareCommit?(old,document) } catch { message = error.localizedDescription; return }
-        undoStack.removeLast()
+        do { try prepareCommit?(old,document) } catch { report(error.localizedDescription,isError:true); return }
+        undoStack.removeLast(); coalesceKey = nil
         let current = document; defaults.set(data,forKey:"settingsDocument.v1"); document = old
         applySearchConsent()
         onChange?(old,current); restore?(); canUndo = !undoStack.isEmpty
-        message = "Undone. Labels restored for identities still present."
+        report("Undone. Letters are restored for windows that are still open.")
     }
-    func report(_ value: String) { message = value }
+    func report(_ value: String, isError: Bool = false) { messageIsError = isError; message = value }
 }
 
 /// AX handles are immutable after their timeout has been configured. Public AX

@@ -57,6 +57,63 @@ struct PreviewWallpaper: View {
     }
 }
 
+struct LayoutTile: View {
+    let mode: DisplayMode
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    var body: some View {
+        Button(action:action) {
+            VStack(spacing:6) {
+                LayoutGlyph(mode:mode).frame(height:42).accessibilityHidden(true)
+                Text(mode.title).font(.system(size:12,weight:selected ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.85)
+            }.frame(maxWidth:.infinity).padding(.horizontal,6).padding(.vertical,8)
+                .background(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.025),in:RoundedRectangle(cornerRadius:9))
+                .overlay(RoundedRectangle(cornerRadius:9).stroke(selected ? Color.accentColor : Color.primary.opacity(contrast == .increased ? 0.45 : 0.10),lineWidth:selected || contrast == .increased ? 1.5 : 0.5))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(mode.explanation)
+            .accessibilityLabel("\(mode.title) layout").accessibilityValue(selected ? String(localized:"Selected") : "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(mode.explanation).accessibilityIdentifier("layout-\(mode.rawValue)")
+    }
+}
+
+/// A schematic of each layout. MiniatureSwitcher's 7 pt text is unreadable at this size.
+private struct LayoutGlyph: View {
+    let mode: DisplayMode
+    var body: some View {
+        Canvas { context,size in
+            let scale = min(size.width/60,size.height/42)
+            context.translateBy(x:(size.width-60*scale)/2,y:(size.height-42*scale)/2); context.scaleBy(x:scale,y:scale)
+            func box(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat,_ color:Color,radius:CGFloat = 1.5) {
+                context.fill(Path(roundedRect:CGRect(x:x,y:y,width:w,height:h),cornerRadius:radius),with:.color(color))
+            }
+            let panel = Color.primary.opacity(0.10), item = Color.primary.opacity(0.42), key = Color.accentColor
+            func row(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat) { box(x,y,w-7,3,item); box(x+w-5,y-1,5,5,key) }
+            switch mode {
+            case .shore:
+                box(12,1,36,40,panel,radius:4)
+                for i in 0..<4 { row(16,6+CGFloat(i)*9,28) }
+            case .beacons:
+                box(2,2,32,19,panel,radius:3); box(28,8,30,17,panel,radius:3)
+                box(5,5,8,7,key,radius:2); box(31,11,8,7,key,radius:2)
+                box(12,29,36,12,panel,radius:3); row(16,34,28)
+            case .canopy:
+                box(1,3,58,36,panel,radius:4)
+                for c in 0..<3 { let x = 5+CGFloat(c)*18; box(x,7,14,4,item); for r in 0..<(3-c%2) { row(x,16+CGFloat(r)*8,14) } }
+            case .fold:
+                box(3,3,54,36,panel,radius:4); box(6,7,15,7,key.opacity(0.35),radius:2)
+                for r in 0..<3 { box(8,9+CGFloat(r)*10,11,3,item) }
+                box(24,3,0.75,36,item,radius:0)
+                for r in 0..<3 { row(28,9+CGFloat(r)*10,25) }
+            case .reel:
+                box(0,9,60,24,panel,radius:4)
+                for i in 0..<4 { let x = 5+CGFloat(i)*13.5; box(x,13,9.5,9.5,item,radius:2.5); box(x+2.25,25,5,5,key) }
+            }
+        }
+    }
+}
+
 struct ThemeTile: View {
     let preset: ThemePreset
     let appearance: AppearancePreferences
@@ -226,6 +283,16 @@ private struct MiniatureSwitcher: View {
             else if grid {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:5) {
                     ForEach(targets.indices,id:\.self) { i in row(i).padding(3).background(Color(nsColor:NSColor(tokens.key)).opacity(0.12),in:RoundedRectangle(cornerRadius:3)) }
+                }
+            } else if mode == .reel {
+                HStack(spacing:5) {
+                    ForEach(targets.indices,id:\.self) { i in
+                        VStack(spacing:3) {
+                            Image(systemName:"macwindow").font(.system(size:12))
+                            Text(targets[i].address.uppercased()).font(.system(size:7,weight:.semibold,design:.monospaced)).padding(2)
+                                .background(Color(nsColor:NSColor(tokens.key)),in:RoundedRectangle(cornerRadius:2)).foregroundStyle(Color(nsColor:NSColor(tokens.keyText)))
+                        }.frame(maxWidth:.infinity)
+                    }
                 }
             } else if mode == .fold {
                 HStack(alignment:.top,spacing:5) {

@@ -15,7 +15,7 @@ Then open [localhost:4173](http://127.0.0.1:4173/). No install, package manager,
 | `index.html` | Homepage sections, copy, semantic structure, dialogs and metadata. |
 | `guide.html` | Public-facing local build, first-run, browser connection and customization guide. |
 | `guide.css` | Build-guide typography and responsive layout. |
-| `styles.css` | Design tokens, desktop artwork, shared switcher styling, four layouts and responsive rules. |
+| `styles.css` | Design tokens, desktop artwork, shared switcher styling, five layouts and responsive rules. |
 | `app.js` | Sample destinations, demo input and selection, themes, native gallery and dialogs. |
 | `assets/tabnax-icon.png` | Copy of the native app icon. |
 | `assets/native/` | Curated copies of the latest native view exports. |
@@ -26,20 +26,20 @@ The layout controls and demo state are deliberately independent of the historica
 
 ## What the playground demonstrates
 
-- Shore's compact list, Beacons' visible-window plaques and fallback bank, Canopy's app columns, and Fold's app/child selection.
+- Shore's compact list, Beacons' visible-window plaques and fallback bank, Canopy's app columns, Fold's app/child selection, and Reel's icon strip.
 - Click or letter selection, grouped multi-letter addresses, arrow-key highlighting, Enter, slash search, Escape and Backspace.
 - Search by app, title and browser context, including empty results and ordinary Enter selection.
 - Stable sample addresses when browser tabs or app targets are hidden and restored.
 - Fixed app letters, simulated Figma launching, and minimized-window restoration through Option/Alt or an accessible button.
-- Six themes and light/dark appearances; native images for all four layouts; all six settings panes in light and dark.
+- Six themes and light/dark appearances; native images for all five layouts; six of the seven settings panes (all but Hidden) in light and dark.
 
 This is a bounded browser simulation, not the native renderer. It does not discover or focus real windows, launch applications, quit applications, request permissions, reproduce global modifier capture, allocate new targets/overflow, or persist native settings. On phones Beacons plaques stack. Glass is a CSS approximation. These boundaries are explained in the page's FAQ.
 
 ## Native image provenance
 
-App-owned views refreshed September 20, 2026 with Tabnax-only sample titles (Keyboard guide and Layout preview). Render staging is under ignored `output/brand-refresh/native/`:
+Settings and Reel views were refreshed December 22, 2026; the other layouts date from September 20, 2026. All use Tabnax-only sample titles (Keyboard guide and Layout preview). Render staging is under ignored `output/brand-refresh/native/`:
 
-- `assets/native/{pane}-{light,dark}.png` is regenerated from the app’s `--render-settings` command, covering General, Letters, Apps, Position, Appearance and Browser tabs. Dark captures use `--compact`; Apps uses `--preview-launcher`.
+- `assets/native/{pane}-{light,dark}.png` is regenerated from the app’s `--render-settings` command, covering General, Letters, App letters (`apps`), Layout (`position`), Appearance and Browser tabs. Dark captures use `--compact`; App letters uses `--preview-launcher`. Settings captures are scaled to 960 or 820 pixels wide.
 - `assets/native/mode-{mode}.png` is regenerated with `--render-preview --mode {mode} --theme graphite --appearance light`, including minimized-window indicators.
 - The app icon comes from `macos/Tabnax/Assets.xcassets/AppIcon.appiconset/icon_128x128.png`.
 

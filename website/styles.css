@@ -1474,6 +1474,60 @@ kbd {
   top: 65px;
   right: 7%;
 }
+.desktop[data-mode="reel"] .switcher {
+  width: 92%;
+  right: 4%;
+  top: 148px;
+}
+.reel-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.reel-strip .destination {
+  flex-direction: column;
+  width: 88px;
+  gap: 7px;
+  padding: 11px 6px 9px;
+}
+.reel-strip .destination.is-dim {
+  opacity: 0.35;
+}
+.reel-strip .destination > .app-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+}
+.reel-strip .destination-text {
+  flex: none;
+  width: 100%;
+  text-align: center;
+}
+.reel-strip .destination-title {
+  font-size: 10px;
+}
+.reel-strip .destination.is-current:before {
+  left: 7px;
+  top: 7px;
+}
+.desktop[data-mode="reel"] .switcher:has(.search-results) {
+  width: 420px;
+  max-height: 425px;
+  top: 65px;
+  right: 7%;
+}
+@media (max-width: 800px) {
+  .desktop[data-mode="reel"] .switcher,
+  .desktop[data-mode="reel"] .switcher:has(.search-results) {
+    width: 92%;
+    right: 4%;
+    top: 58px;
+  }
+  .reel-strip .destination {
+    width: 78px;
+  }
+}
 .restore-action {
   background: var(--key) !important;
   color: var(--key-text) !important;

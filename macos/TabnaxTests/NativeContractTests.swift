@@ -259,6 +259,12 @@ final class FilteringLayoutTests: XCTestCase {
                 case .beacons:
                     XCTAssertTrue(labels().contains { $0.hasPrefix(state.hasSearchTerms ? "TARGETS" : "WINDOWS") })
                     XCTAssertGreaterThan(Set(rows().map { $0.frame.minX }).count, 1)
+                case .reel:
+                    // Always most recent first (J, then K), in one row of equal tiles.
+                    let tiles = rows().sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+                    XCTAssertEqual(Set(tiles.map { $0.frame.minY }).count, 1)
+                    XCTAssertEqual(tiles.map { $0.accessibilityIdentifier() }, state.displayMatches.map { "target-" + $0.address })
+                    XCTAssertEqual(tiles.first?.accessibilityIdentifier(), state.query == "needle" ? "target-k" : "target-j")
                 }
             }
             _ = state.handle(.beginSearch)
@@ -515,6 +521,23 @@ final class NativeContractTests: XCTestCase {
                 XCTAssertEqual(consumed, [true, true, true, true, true, true, false, true])
                 XCTAssertEqual(actions.withValue { $0 }, [TargetID(process: id.process)])
             }
+        }
+    }
+    func testDisplayedLettersWinOverWindowActionsWhileCommandTabIsHeld() {
+        for labelled in [true, false] {
+            var settings = SettingsDocument(); settings.activation.useCommandTab()
+            let activation = CGEventFlags(rawValue: settings.activation.modifiers)
+            let current = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "One", address: "j")
+            let other = Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: "Two", address: labelled ? "m" : "k")
+            let selected = Locked<[TargetID]>([]), actions = Locked<[SwitcherAction]>([])
+            let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {},
+                onAction: { action, _ in actions.withValue { $0.append(action) } }, onHealth: { _ in })
+            _ = router.replayForTesting(snapshot: CatalogueSnapshot(windows: [current, other]), settings: settings, events: [
+                event(settings.activation.keyCode, flags: activation), event(settings.activation.keyCode, false, flags: activation),
+                event(46, flags: activation), event(46, false, flags: activation)
+            ])
+            XCTAssertEqual(selected.withValue { $0 }, labelled ? [other.id] : [])
+            XCTAssertEqual(actions.withValue { $0 }.count, labelled ? 0 : 1)
         }
     }
     func testCommandQWorksInSearchButPlainQRemainsTextAndClosedSwitcherPassesThrough() {
@@ -1193,6 +1216,21 @@ final class SettingsContractTests: XCTestCase {
         let overrides = preferences.document.appearance.overrides[preset.rawValue]?["light"]
         XCTAssertEqual(overrides?["keyBg"], "#335577"); XCTAssertEqual(overrides?["selection"], "#8899aa")
         XCTAssertEqual(changes, 1)
+        preferences.undo(); XCTAssertEqual(preferences.document, original)
+    }
+
+    @MainActor func testCoalescedChangesUndoAsOneStep() throws {
+        let domain = "pl.tabnax.tests.coalesce.\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults), original = preferences.document
+        func order(_ order: TraversalOrder, key: String?) {
+            var next = preferences.document; next.traversalOrder = order
+            XCTAssertTrue(preferences.commit(next, coalescing: key))
+        }
+        order(.alphabetical, key: "a"); order(.state, key: "a")
+        let dragged = preferences.document
+        order(.stable, key: "b")
+        preferences.undo(); XCTAssertEqual(preferences.document, dragged)
         preferences.undo(); XCTAssertEqual(preferences.document, original)
     }
 

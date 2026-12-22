@@ -63,7 +63,7 @@ final class NativeSettingsUITests: XCTestCase {
             XCTAssertTrue(apply.isHittable)
             XCTAssertTrue(apply.isEnabled)
             XCTAssertTrue(app.buttons["discard-labels"].isHittable)
-            if pane == 2 || pane == 3 { XCTAssertFalse(app.popUpButtons["display-mode"].isEnabled) }
+            if pane == 2 || pane == 3 { XCTAssertFalse(app.buttons["layout-shore"].isEnabled) }
         }
         alphabet.click(); alphabet.typeKey("a",modifierFlags:.command); alphabet.typeText("ABC")
         XCTAssertFalse(apply.isEnabled)
@@ -97,11 +97,9 @@ final class NativeSettingsUITests: XCTestCase {
     }
 
     @MainActor private func chooseMode(_ name: String, in app: XCUIApplication) {
-        reveal(app.popUpButtons["display-mode"],in:app,down:false)
-        app.popUpButtons["display-mode"].click()
-        let item = app.menuItems.matching(identifier:name).allElementsBoundByIndex.first { $0.isHittable }
-        XCTAssertNotNil(item, "Visible mode menu item missing: \(name)")
-        item?.click()
+        let tile = app.buttons["layout-\(name.lowercased())"]
+        reveal(tile,in:app,down:false)
+        tile.click()
     }
     @MainActor private func visibleTarget(in app: XCUIApplication) -> XCUIElement? {
         app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'target-'")).allElementsBoundByIndex.first { $0.isHittable }
@@ -166,7 +164,7 @@ extension NativeSettingsUITests {
         let app = XCUIApplication(); let domain = "pl.tabnax.tests.\(UUID())"
         app.launchArguments = ["--settings","--pane","2","--test-domain",domain]; app.launch()
         XCTAssertTrue(app.buttons["anchor-topLeft"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Fold"] {
+        for mode in ["Shore","Beacons","Canopy","Fold","Reel"] {
             chooseMode(mode,in:app)
             app.buttons["anchor-topLeft"].click()
             XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Top left"),mode)
@@ -198,8 +196,8 @@ extension NativeSettingsUITests {
     }
     @MainActor func testEveryModeBrowserTabPreviews() {
         let app = XCUIApplication(); app.launchArguments = ["--settings","--pane","3","--test-domain","pl.tabnax.tests.\(UUID().uuidString)"]; app.launch()
-        XCTAssertTrue(app.popUpButtons["display-mode"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Fold"] {
+        XCTAssertTrue(app.buttons["layout-shore"].waitForExistence(timeout:5))
+        for mode in ["Shore","Beacons","Canopy","Fold","Reel"] {
             chooseMode(mode,in:app)
             // Search uses the actual native layout and exposes real sample browser
             // tabs even when the direct view starts on a different app/overflow branch.
@@ -347,7 +345,7 @@ extension TabnaxUITests {
 
 extension TabnaxUITests {
     @MainActor func testWindowActionsMenuAndSearchInEveryMode() {
-        for mode in ["shore", "beacons", "canopy", "fold"] {
+        for mode in ["shore", "beacons", "canopy", "fold", "reel"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch()
@@ -400,7 +398,7 @@ extension NativeSettingsUITests {
 
 extension TabnaxUITests {
     @MainActor func testFuzzyRankingAndEnterSelectTheVisibleResultInEveryMode() {
-        for mode in ["shore", "beacons", "canopy", "fold"] {
+        for mode in ["shore", "beacons", "canopy", "fold", "reel"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--search-fixture", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()
@@ -557,9 +555,10 @@ extension NativeSettingsUITests {
 }
 
 extension TabnaxUITests {
-    @MainActor func testOrderedSearchCyclesAndSelectsInEveryMode() {
+    @MainActor func testOrderedSearchCyclesAndSelectsInEveryOrderedMode() {
         // This isolated fixture has Alpha's "Really cool notes" after "Remote
         // configuration" in catalogue order. Alphabetical order reverses the tie.
+        // Reel ignores the chosen order, so its recency tie-break is covered by core tests.
         for mode in ["shore", "beacons", "canopy", "fold"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--search-fixture", "--order", "alphabetical", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
@@ -625,7 +624,7 @@ extension NativeSettingsUITests {
 extension TabnaxUITests {
     @MainActor func testSearchShortcutImmediateTypingRepeatAndEscapeInEveryLayoutAndPath() {
         for fallback in [false,true] {
-            for mode in ["shore","beacons","canopy","fold"] {
+            for mode in ["shore","beacons","canopy","fold","reel"] {
                 let app = XCUIApplication()
                 app.launchArguments = ["--demo","--mode",mode,"--test-search-shortcut","--test-domain","pl.tabnax.tests.\(UUID())"] + (fallback ? ["--test-fallback"] : [])
                 app.launch(); app.activate()
@@ -671,7 +670,7 @@ extension NativeSettingsUITests {
 }
 extension TabnaxUITests {
     @MainActor func testSimultaneousSearchTypingMenusAndSelectionAcrossConnectedDisplays() throws {
-        for mode in ["shore","beacons","canopy","fold"] {
+        for mode in ["shore","beacons","canopy","fold","reel"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo","--mode",mode,"--test-search-shortcut","--all-displays","--test-domain","pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()

@@ -44,6 +44,11 @@
       "One app. A little unfolding.",
       "Choose an app to unfold its windows and tabs, then type a child letter. Single-destination apps open directly.",
     ],
+    reel: [
+      "05",
+      "Command–Tab, with every window.",
+      "Large icons side by side. In the app, the most recently used come first. Glide along with the arrows, or type a letter to go straight there.",
+    ],
   };
   const APPS = {
     xcode: { name: "Xcode", key: "X" },
@@ -137,7 +142,7 @@
     ],
     position: [
       "Right where you want it.",
-      "Choose a display and remember a different anchor and inset for each layout. The placement illustration updates as you adjust.",
+      "Pick a layout from its picture, choose a display, and remember a different anchor and inset for each layout. The placement illustration updates as you adjust.",
     ],
     appearance: [
       "Make it feel like you.",
@@ -147,6 +152,12 @@
       "Bring your tabs along.",
       "Choose your browsers and tab range. Connection setup explains each browser’s Automation or extension approval. Private tabs stay excluded.",
     ],
+  };
+  // Settings names that differ from the image filenames.
+  const PANE_LABELS = {
+    position: "Layout",
+    apps: "App letters",
+    browsers: "Browser tabs",
   };
   const ICONS = {
     xcode:
@@ -236,7 +247,7 @@
   function row(target, options = {}) {
     const key = options.localKey ? target.groupKey.slice(1) : address(target);
     const label = `${key}: ${target.title}, ${metadata(target)}`;
-    return `<button type="button" class="destination${state.highlight === target.id ? " highlight" : ""}${state.current === target.id ? " is-current" : ""}" data-target="${target.id}" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${icon(target.app, isMinimized(target))}<span class="destination-text"><span class="destination-title">${escapeHTML(target.title)}</span><span class="destination-meta">${escapeHTML(metadata(target))}</span></span><kbd aria-hidden="true">${key}</kbd></button>`;
+    return `<button type="button" class="destination${state.highlight === target.id ? " highlight" : ""}${state.current === target.id ? " is-current" : ""}${options.dim ? " is-dim" : ""}" data-target="${target.id}" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">${icon(target.app, isMinimized(target))}<span class="destination-text"><span class="destination-title">${escapeHTML(target.title)}</span><span class="destination-meta">${escapeHTML(metadata(target))}</span></span><kbd aria-hidden="true">${key}</kbd></button>`;
   }
   function groups(targets = allTargets()) {
     return Object.entries(APPS)
@@ -309,6 +320,11 @@
     else if (state.mode === "fold") content = renderFold();
     else if (state.mode === "canopy") content = renderCanopy(targets);
     else if (state.mode === "beacons") content = renderBeacons(targets);
+    else if (state.mode === "reel")
+      // Letters dim the other icons in place, so nothing moves while typing.
+      content = `<div class="reel-strip">${allTargets()
+        .map((target) => row(target, { dim: !targets.includes(target) }))
+        .join("")}</div>`;
     else content = targets.map((target) => row(target)).join("");
 
     const searchHeader = state.search
@@ -318,7 +334,7 @@
       !state.search && state.prefix
         ? `<div class="prefix-bar"><kbd>${state.prefix}</kbd><span>Next letter</span><button type="button" data-back>← Back</button></div>`
         : "";
-    const footer = `<div class="switcher-footer"><button type="button" data-search>${state.search ? "Done" : "Search /"}</button><span>↑ ↓ Choose · ↵ Select</span>${state.restorePrompt ? '<button type="button" class="restore-action" data-restore>Restore ⌥</button>' : ""}<button type="button" class="switcher-close" data-close aria-label="Close switcher">×</button></div>`;
+    const footer = `<div class="switcher-footer"><button type="button" data-search>${state.search ? "Done" : "Search /"}</button><span>${state.mode === "reel" && !state.search ? "← →" : "↑ ↓"} Choose · ↵ Select</span>${state.restorePrompt ? '<button type="button" class="restore-action" data-restore>Restore ⌥</button>' : ""}<button type="button" class="switcher-close" data-close aria-label="Close switcher">×</button></div>`;
     const searchInput = $("#destination-search");
     const hadSearchFocus = searchInput === document.activeElement;
     const selectionStart = searchInput?.selectionStart;
@@ -756,16 +772,16 @@
   }
   $("#native-capture").addEventListener("click", () => {
     showImage(
-      `assets/native/mode-${state.mode}.png?v=tabnax-samples`,
+      `assets/native/mode-${state.mode}.png?v=settings-2026-12`,
       `${capitalize(state.mode)} · native switcher`,
       `Actual Tabnax ${capitalize(state.mode)} renderer showing sample windows and keyboard addresses`,
     );
   });
   function updateSettings() {
     const label =
-      nativePane === "browsers" ? "Browser tabs" : capitalize(nativePane);
+      PANE_LABELS[nativePane] || capitalize(nativePane);
     const image = $("#settings-image");
-    image.src = `assets/native/${nativePane}-${nativeTone}.png?v=tabnax-samples`;
+    image.src = `assets/native/${nativePane}-${nativeTone}.png?v=settings-2026-12`;
     image.alt = `Native Tabnax ${label} settings in ${nativeTone} mode with sample data and the live switcher preview`;
     $("#expand-settings").setAttribute(
       "aria-label",
@@ -792,7 +808,7 @@
   });
   $("#expand-settings").addEventListener("click", () => {
     const label =
-      nativePane === "browsers" ? "Browser tabs" : capitalize(nativePane);
+      PANE_LABELS[nativePane] || capitalize(nativePane);
     showImage(
       $("#settings-image").getAttribute("src"),
       `${label} · native settings`,

@@ -70,7 +70,7 @@ public struct Placement: Codable, Equatable, Sendable {
     public init() {}
     public static func defaults(for mode: DisplayMode) -> Self {
         var p = Self()
-        p.anchor = switch mode { case .shore: .middleRight; case .beacons: .bottomCenter; case .canopy: .topCenter; case .fold: .center }
+        p.anchor = switch mode { case .shore: .middleRight; case .beacons: .bottomCenter; case .canopy: .topCenter; case .fold, .reel: .center }
         return p
     }
     public func frame(size: CGSize, visible: CGRect) -> CGRect {

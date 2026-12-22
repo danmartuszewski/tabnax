@@ -13,10 +13,10 @@ public enum TraversalOrder: String, Codable, CaseIterable, Sendable {
     }
     public var explanation: String {
         switch self {
-        case .stable: "Keep the existing catalogue order, with each app's windows together."
-        case .recent: "Current window first, then the ones used before it, like Command–Tab. Canopy and Fold order their apps this way. Windows without history, tabs and app rows keep their stable relative order afterward."
+        case .stable: "Keeps windows in a steady order, with each app's windows together."
+        case .recent: "Current window first, then the ones you used before it, like Command–Tab. Anything not used yet comes last."
         case .alphabetical: "Sort by app name, then window or tab title, using natural text order."
-        case .state: "Ordinary windows first, then other Spaces, minimized windows, hidden apps and unavailable targets. Ties keep their stable order."
+        case .state: "Open windows first, then other Spaces, minimized windows and hidden apps."
         }
     }
     internal func sorted(_ targets: [Target], history: FocusHistory) -> [Target] {
