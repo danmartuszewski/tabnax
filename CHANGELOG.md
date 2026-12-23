@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/danmartuszewski/tabnax/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### Features
+
+* added the Reel layout, redesigned Settings and made switching faster ([593598b](https://github.com/danmartuszewski/tabnax/commit/593598bc3b5398c2d00a446d05f0ea3039ab7617))
+
 ## [0.2.0](https://github.com/danmartuszewski/tabnax/compare/v0.1.0...v0.2.0) (2026-09-25)
 
 
