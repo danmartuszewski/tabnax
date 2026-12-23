@@ -31,7 +31,7 @@ Design references (some predate the shared target view): [settings specification
 | **Fold** | Stable app spine → stable child labels; typing an app's head letter selects directly when it owns exactly one window, otherwise both stages are still required; search remains global | Tabs join their owning app’s family; closed assigned apps remain launchable. Window wheel gestures stay in the app or child region where they began |
 | **Reel** | Large icon tiles in one recency strip, wrapping to further rows after 12 or at the display edge; direct codes; a longer title for the highlighted tile below, shortened in the middle if needed | Shared flat addresses. Left/Right move along the strip, and Up/Down move by row once it wraps; vertical and sideways wheel gestures follow it without wrapping |
 
-Keyboard, click and wheel use the same semantic target/branch actions. All five Windows/Tabs previews have native UI tests (Reel’s have not been run yet), including Fold’s family stage. Physical mouse-off/accessibility behavior is also checked at the native control layer. Current theme renders are in verification/settings/ (`verification/settings/`; local artifact, not published); exact test results and gates are in [VERIFICATION.md](VERIFICATION.md).
+Keyboard, click and wheel use the same semantic target/branch actions. All five Windows/Tabs previews have native UI tests, including Fold’s family stage. Physical mouse-off/accessibility behavior is also checked at the native control layer. Current theme renders are in verification/settings/ (`verification/settings/`; local artifact, not published); exact test results and gates are in [VERIFICATION.md](VERIFICATION.md).
 
 ### Filtering within each layout
 
@@ -45,7 +45,7 @@ Opening `/` search or the opt-in search shortcut keeps the selected mode and its
 | Fold | The app spine narrows to matching apps; the child pane follows the highlighted result. App buttons and wheel navigation stay within search. Apps with no available matching result are disabled. |
 | Reel | Matching tiles close up in ranked order; the panel keeps its size. Typing direct letters only dims the other tiles. |
 
-`FilteringLayoutTests` checks the native renderer through empty search, a query, no results, clearing and Escape in all five modes (the Reel case has not been run yet). Core tests cover ranked Canopy ordering (including browser-owned tabs), Fold navigation, normalized abbreviations/subsequences, symbol and field boundaries, churn, opt-in memory and empty-result selection. Native tests compare rendered order, pointer presses and Enter against navigation in all five modes. UI automation enters a query and presses Return in every mode, including a fixture with an invisible closed app. Closed apps cannot be selected by search; their direct addresses still launch them. General → Search exposes the default-off memory setting and Clear control; persistence tests cover migration, bounded digests, clear/off/reset and delayed callbacks.
+`FilteringLayoutTests` checks the native renderer through empty search, a query, no results, clearing and Escape in all five modes. Core tests cover ranked Canopy ordering (including browser-owned tabs), Fold navigation, normalized abbreviations/subsequences, symbol and field boundaries, churn, opt-in memory and empty-result selection. Native tests compare rendered order, pointer presses and Enter against navigation in all five modes. UI automation enters a query and presses Return in every mode, including a fixture with an invisible closed app. Closed apps cannot be selected by search; their direct addresses still launch them. General → Search exposes the default-off memory setting and Clear control; persistence tests cover migration, bounded digests, clear/off/reset and delayed callbacks.
 
 ## Boundaries
 
@@ -70,11 +70,11 @@ General → Windows offers Stable, Most recently used, Alphabetical and Window s
 | Beacons | Spatial plaques keep their geometry. With optional ordering, the bank is the traversal sequence with plaque targets omitted, mixing windows/tabs/apps as needed. Strong-match search uses the same ordered bank. |
 | Reel | Always most recently used first, whatever the setting. |
 
-Reel’s automated coverage is written and compiles, but has not been run yet. Its layout was checked in offscreen renders only.
+Reel’s native and UI tests passed on December 22; see [VERIFICATION.md](VERIFICATION.md). Its appearance was reviewed in offscreen renders only.
 
 Search keeps stronger-match ranking, using frozen order for equal scores and strongest children for group ranking. Metadata may change search membership/strength but never its ordering tie-breaker. Closing a target disables its row; exclusions remove it; neither reorders survivors. Invisible closed app launchers remain direct-address-only.
 
-`OrderingTests`, native renderer/Command–Tab tests and isolated settings/search UI tests are written for all four choices and five layouts (the Reel cases have been compiled but not yet run), unknown history, closed/hidden/minimized/elsewhere targets, owned tabs, overflow, migration/persistence, preview updates and live reconciliation. Focus discovery captures a generation token and checks it again on completion, rejecting reads crossing a preview or selection transition.
+`OrderingTests`, native renderer/Command–Tab tests and isolated settings/search UI tests are written for all four choices and five layouts, unknown history, closed/hidden/minimized/elsewhere targets, owned tabs, overflow, migration/persistence, preview updates and live reconciliation. Focus discovery captures a generation token and checks it again on completion, rejecting reads crossing a preview or selection transition.
 
 ## Simultaneous displays
 

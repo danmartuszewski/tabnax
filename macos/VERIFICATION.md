@@ -2,6 +2,19 @@
 
 This record covers the current native settings implementation, separately from the browser design study and earlier native feasibility builds. Environment: Apple silicon, macOS 26.6.2, Xcode 27 / Swift 6.4; deployment target macOS 15 arm64. macOS 15 itself has not been exercised.
 
+## Reel, Settings redesign and faster switching (December 22)
+
+| Check | Result |
+| --- | --- |
+| Core | 133 tests passed. |
+| Native | 185 executed: 184 passed, one Accessibility-dependent fixture test skipped. |
+| UI | 20 executed in the complete run: 19 passed. `testMouseOffAndWheelNeverCommitPreview` failed when another app’s window covered Tabnax; it then passed three isolated reruns. The complete UI run was not repeated. |
+| `test.sh --quiet --sanitizers` | 133 core and 161 native tests passed; Address Sanitizer applied to the native tests. |
+| Website browser checks | 185 assertions passed in headless Chrome. |
+| Hosted CI | Portable checks, secret audit, native build and native tests passed. |
+
+These runs do not cover manual switching between real windows, or exact focus between windows that share a title (the skipped test).
+
 ## Wake recovery (September 22)
 
 System wake, display wake, and display arrangement changes now share the same catalogue invalidation and forced refresh path. A bounded recovery burst repeats discovery after 0.5, 1.5, 3, and 6 seconds because a successful early AX response can still omit windows while external displays settle. New events replace the previous burst; stopping the catalogue cancels queued callbacks. Forced refreshes requested during a busy discovery remain forced on the follow-up pass, bypassing any failure backoff established by the first read. Window identities and active-session shortcut rules remain unchanged.
