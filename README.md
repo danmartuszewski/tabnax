@@ -91,6 +91,8 @@ make build
 open macos/build/DerivedData/Build/Products/Debug/Tabnax.app --args --settings
 # Or rebuild and reopen automatically as native source changes:
 make dev
+# Or build an optimized copy, install it in /Applications and open it:
+make install
 ```
 
 Enable Accessibility for the build you run in **Settings → General**, then press **Command–Tab**. The shared project uses ad-hoc signing; no private certificate is required. See the [native guide](macos/README.md) for local signing overrides and browser setup.

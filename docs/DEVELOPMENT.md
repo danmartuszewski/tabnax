@@ -22,6 +22,8 @@ CODE_SIGN_IDENTITY = Your Local Development Certificate
 
 Set `XCODE_XCCONFIG_FILE="$PWD/macos/Signing.local.xcconfig"` when running `make build`, `make dev`, or `make test-native`; Xcode applies it without changing the shared project. Copies signed with a different identity may need Accessibility reapproval. Do not add certificates, keychains, passwords, or team secrets to this file or repository. These settings do not create a distributable signed release.
 
+`make install` builds an optimized copy of the current source and replaces `/Applications/Tabnax.app`. It signs with a certificate named `Tabnax Dev` if your keychain has one (or the one named in `TABNAX_SIGN_IDENTITY`), so Accessibility approval survives reinstalling; otherwise it signs ad hoc. Quit the installed copy before `make dev`, because only one Tabnax can own the shortcut.
+
 When changing an existing build’s signing identity, Xcode can retain an embedded extension with the previous signature. If it reports mismatched parent/extension certificates, use Product → Clean Build Folder in Xcode and rebuild, or clean the generated cache once with `xcodebuild -project macos/Tabnax.xcodeproj -scheme Tabnax -derivedDataPath macos/build/DerivedData clean`.
 
 ## Verification
