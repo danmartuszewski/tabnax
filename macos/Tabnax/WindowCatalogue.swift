@@ -58,7 +58,6 @@ private struct Discovery: Sendable {
     private var notifications: [NSObjectProtocol] = []
     private var windowAddresses: AddressBook
     private var appAddresses: AddressBook
-    private var revision: UInt64 = 0
     private var enabled = false
     private var mode: DisplayMode = .shore
     private var desktopSpotlightEnabled = false
@@ -84,12 +83,30 @@ private struct Discovery: Sendable {
     /// otherwise-confusing "address pool full" status can explain why.
     var excludedTabCount = 0 { didSet { if oldValue != excludedTabCount { publish() } } }
     var onChange: ((CatalogueSnapshot, [TargetID: FocusTarget]) -> Void)?
+    /// Consumers without a history fast path still receive complete snapshots via onChange.
+    var onHistoryChange: ((FocusHistory, UInt64) -> Void)?
     var onPermissionLost: (() -> Void)?
     var onExternalActivation: ((pid_t) -> Void)?
     var focusObservationToken: (() -> UInt64?)?
     func recordObservedFocus(_ id: TargetID) {
-        guard id.window != nil, processes.values.contains(where: { $0.windows.contains { $0.id == id && $0.available } }) else { return }
-        history.observe(id); publish()
+        guard id.window != nil, let state = processes.values.first(where: { $0.info.token == id.process }),
+              state.windows.contains(where: { $0.id == id && $0.available }) else { return }
+        history.observe(id)
+        // A confirmed switch usually changes only recency. Flush pending discovery/title
+        // changes normally, including new processes and windows just revealed by this switch.
+        if !publication.scheduled, snapshot.apps.count == processes.count,
+           let previous = snapshot.windows.first(where: { $0.id == id }), previous.available,
+           previous.hidden == state.running.isHidden, publishHistory() { return }
+        publish()
+    }
+    private func publishHistory() -> Bool {
+        guard let onHistoryChange else { return false }
+        if snapshot.history != history {
+            snapshot.history = history
+            snapshot.revision &+= 1
+            onHistoryChange(history, snapshot.revision)
+        }
+        return true
     }
     func setMode(_ value: DisplayMode) {
         guard mode != value else { return }
@@ -563,24 +580,32 @@ private struct Discovery: Sendable {
             return a.key.lexicographicallyPrecedes(b.key)
         }.map(\.target)
         let allocated = windowAddresses.allocated.union(appAddresses.allocated)
-        // Most triggers (activation, on-open refresh of every process, geometry passes) end up
-        // describing the same windows. Handles are reused per window id, so equal targets mean an
-        // equivalent registry too, and downstream relabelling/rendering can be skipped entirely.
-        let unchanged = delivered && snapshot.windows == windows && snapshot.apps == apps && snapshot.history == history
-            && snapshot.allocated == allocated && snapshot.alphabet == windowAddresses.alphabet
-        if !unchanged {
-            revision &+= 1
-            snapshot = CatalogueSnapshot(revision: revision, windows: windows, apps: apps, alphabet: windowAddresses.alphabet,
-                allocated: allocated, history: history)
-        }
         let stale = windows.filter { !$0.available }.count
         status = exhausted ? (excludedTabCount > 0
                 ? "Address session is full (\(excludedTabCount) excluded browser tab\(excludedTabCount == 1 ? "" : "s") holding addresses). Reset addresses in settings to include new windows."
                 : "Address session is full. Reset addresses in settings to include new windows.") :
             (stale == 0 ? "Addresses stay fixed until you reset them" : "\(stale) unavailable · Refresh from the menu")
-        guard !unchanged else { return }
+        let next = CatalogueSnapshot(revision: snapshot.revision &+ 1, windows: windows, apps: apps,
+            alphabet: windowAddresses.alphabet, allocated: allocated, history: history)
+        switch Self.change(from: delivered ? snapshot : nil, to: next) {
+        case .unchanged: return
+        case .history: if publishHistory() { return }
+        case .targets: break
+        }
+        snapshot = next
         delivered = true
         onChange?(snapshot, registry)
+    }
+    enum Change: Equatable { case unchanged, history, targets }
+    /// Exact handles are reused for the lifetime of a window ID, so identical targets
+    /// also mean an equivalent focus registry. Include any future snapshot fields by default.
+    nonisolated static func change(from previous: CatalogueSnapshot?, to next: CatalogueSnapshot) -> Change {
+        guard var previous else { return .targets }
+        let sameHistory = previous.history == next.history
+        previous.revision = next.revision
+        previous.history = next.history
+        guard previous == next else { return .targets }
+        return sameHistory ? .unchanged : .history
     }
     /// Building a target folds its app and title for search, which dominates a publish. Most
     /// publishes change neither, so keep the prepared text. The caller sets every other field.
@@ -628,7 +653,7 @@ private struct Discovery: Sendable {
 /// or a stop/restart cannot be followed by an obsolete publication.
 @MainActor final class CataloguePublicationBatcher {
     private var generation: UInt64 = 0
-    private var scheduled = false
+    private(set) var scheduled = false
 
     func schedule(_ action: @escaping @MainActor () -> Void) {
         guard !scheduled else { return }

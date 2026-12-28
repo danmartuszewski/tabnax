@@ -208,15 +208,49 @@ final class CataloguePerformanceTests: XCTestCase {
         let first = expectation(description: "One publication for a burst")
         var publications = 0
         for _ in 0..<20 { batcher.schedule { publications += 1; first.fulfill() } }
+        XCTAssertTrue(batcher.scheduled)
         await fulfillment(of: [first], timeout: 3)
+        XCTAssertFalse(batcher.scheduled)
         XCTAssertEqual(publications, 1)
 
         batcher.schedule { XCTFail("An immediate update must cancel the obsolete publication") }
         batcher.cancel()
+        XCTAssertFalse(batcher.scheduled)
         let replacement = expectation(description: "New publication remains scheduled")
         batcher.schedule { publications += 1; replacement.fulfill() }
         await fulfillment(of: [replacement], timeout: 3)
         XCTAssertEqual(publications, 2)
+    }
+
+    func testOnlyRecencyChangesCanSkipTargetPublication() {
+        let process = UUID()
+        let app = Target(id: TargetID(process: process), app: "Editor", title: "Editor")
+        let window = Target(id: TargetID(process: process, window: UUID()), app: "Editor", title: "Draft", address: "j")
+        let original = CatalogueSnapshot(revision: 1, windows: [window], apps: [app], allocated: ["j"])
+        var next = original
+        next.revision += 1
+        XCTAssertEqual(WindowCatalogue.change(from: nil, to: next), .targets)
+        XCTAssertEqual(WindowCatalogue.change(from: original, to: next), .unchanged)
+        next.history.observe(window.id)
+        XCTAssertEqual(WindowCatalogue.change(from: original, to: next), .history)
+
+        // A simultaneous metadata or availability change must still refresh eligibility,
+        // the focus registry and the switcher's visible rows.
+        let edits: [(inout CatalogueSnapshot) -> Void] = [
+            { $0.windows[0].title = "Excluded title" },
+            { $0.windows[0].available = false },
+            { $0.windows[0].minimized = true },
+            { $0.windows[0].onScreen = true },
+            { $0.windows[0].bounds = CGRect(x: 0, y: 0, width: 640, height: 480) },
+            { $0.apps[0].hidden = true },
+            { $0.allocated.insert("k") },
+            { $0.windows.removeAll() }
+        ]
+        for edit in edits {
+            var changed = next
+            edit(&changed)
+            XCTAssertEqual(WindowCatalogue.change(from: original, to: changed), .targets)
+        }
     }
 
     func testRefreshPrioritizesForegroundThenRecentLifetimesAndDeduplicatesProcesses() {

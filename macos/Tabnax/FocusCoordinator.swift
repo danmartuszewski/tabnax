@@ -22,7 +22,9 @@ final class FocusCoordinator: @unchecked Sendable {
         var cursorGeneration: UInt64?
         var pending: (TargetID, UInt64)?
         var running = false
-        var expectedPID: pid_t?
+        // Keep the exact identity after the worker takes the request out of pending.
+        var expected: (id: TargetID, pid: pid_t)?
+        var expectedPID: pid_t? { expected?.pid }
         var previewID: TargetID?
         var previewedID: TargetID?
         var previewActivationPIDs = Set<pid_t>()
@@ -33,6 +35,10 @@ final class FocusCoordinator: @unchecked Sendable {
         var superseded: (pid: pid_t, deadline: ContinuousClock.Instant)?
         /// The generation whose late repair was called off by the user typing.
         var repairDisarmed: UInt64?
+
+        mutating func invalidate() {
+            generation &+= 1; pending = nil; expected = nil; previewID = nil; previewedID = nil
+        }
     }
     private let state = Locked(State())
     private let queue = DispatchQueue(label: "Tabnax reserved focus", qos: .userInteractive)
@@ -66,10 +72,22 @@ final class FocusCoordinator: @unchecked Sendable {
     var hasWindowPreview: Bool { state.withValue { $0.previewID != nil || !$0.previewActivationPIDs.isEmpty } }
     var previewedID: TargetID? { state.withValue { $0.previewedID } }
     func isPreviewActivation(_ pid: pid_t) -> Bool {
-        state.withValue { s in s.previewActivationPIDs.contains(pid) || s.previewID.flatMap { s.registry[$0]?.process.pid } == pid }
+        state.withValue { s in s.previewActivationPIDs.contains(pid) || (s.previewID != nil && s.expectedPID == pid) }
     }
     func isExpectedActivation(_ pid: pid_t) -> Bool { state.withValue { $0.expectedPID == pid } }
-    func update(_ registry: [TargetID: FocusTarget]) { state.withValue { $0.registry = registry } }
+    func update(_ registry: [TargetID: FocusTarget]) {
+        let retired = state.withValue { s -> (TargetID, UInt64)? in
+            s.registry = registry
+            guard let id = s.expected?.id ?? s.previewID, registry[id] == nil else { return nil }
+            // Stop queued probes and repairs immediately, even if the same ID comes back.
+            // Keep recognizing a late activation from an already dispatched switch.
+            let preview = s.previewID == id
+            Self.supersede(&s)
+            s.invalidate()
+            return preview ? nil : (id, s.generation)
+        }
+        if let (id, generation) = retired { finish(id, generation, false, "That window is no longer available.") }
+    }
     private static func supersede(_ s: inout State, by next: pid_t? = nil) {
         if let pid = s.dispatchedPID, s.expectedPID == pid, pid != next {
             s.superseded = (pid, ContinuousClock.now.advanced(by: .milliseconds(900)))
@@ -87,33 +105,40 @@ final class FocusCoordinator: @unchecked Sendable {
     func cancel() {
         state.withValue {
             Self.supersede(&$0)
-            $0.generation &+= 1; $0.pending = nil; $0.expectedPID = nil; $0.previewID = nil; $0.previewedID = nil
+            $0.invalidate()
             // A raised preview remains foreground, and its queued activation can arrive
             // after cancellation (including opening a menu). Keep that provenance until
             // a verified selection or a different external activation replaces it.
         }
     }
 
-    /// Preview uses the same verified raise/activation path as final selection,
-    /// but keeps the switcher open and does not record a committed focus outcome.
+    /// Let the highlight move immediately, but only raise a real window once the
+    /// user pauses on it. Committing bypasses this delay and revokes the preview.
     func preview(_ id: TargetID?) {
-        let start = state.withValue { s in
-            guard s.previewID != id else { return false }
-            if id == nil {
-                if s.previewID != nil {
-                    s.generation &+= 1; s.pending = nil; s.expectedPID = nil
-                }
-                s.previewID = nil; s.previewedID = nil; return false
-            }
-            guard s.expectedPID == nil || s.previewID != nil else { return false }
-            s.generation &+= 1; s.pending = nil; s.expectedPID = nil
-            s.previewID = nil; s.previewedID = nil
+        let generation = state.withValue { s -> UInt64? in
+            guard s.previewID != id, s.expectedPID == nil || s.previewID != nil else { return nil }
+            s.invalidate()
             guard let id, let target = s.registry[id], let window = target.window,
-                  window.available, !window.minimized, !window.elsewhere else { return false }
-            s.previewID = id; s.expectedPID = target.process.pid; s.pending = (id, s.generation)
-            if s.running { return false }; s.running = true; return true
+                  window.available, !window.minimized, !window.elsewhere else { return nil }
+            // Register the intent immediately so activation routing recognizes it
+            // throughout the wait. Only the AX work is deferred.
+            s.previewID = id
+            s.expected = (id, target.process.pid)
+            return s.generation
         }
-        if start { queue.async { [self] in drain() } }
+        guard let id, let generation else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+            guard let self else { return }
+            let target = state.withValue { s -> FocusTarget? in
+                guard s.generation == generation, s.previewID == id else { return nil }
+                guard let target = s.registry[id], let window = target.window,
+                      window.available, !window.minimized, !window.elsewhere else {
+                    s.invalidate(); return nil
+                }
+                return target
+            }
+            if let target { focus(id, generation: generation, target: target) }
+        }
     }
     /// Typing after a selection keeps the switch itself going but forbids the late repair,
     /// which could otherwise pull focus back while the user is already working.
@@ -125,7 +150,7 @@ final class FocusCoordinator: @unchecked Sendable {
             if s.dispatchedPID == pid { s.dispatchedPID = nil }
             guard !s.previewActivationPIDs.contains(pid), s.expectedPID != pid else { return }
             guard s.expectedPID != nil || s.previewID != nil || !s.previewActivationPIDs.isEmpty else { return }
-            s.generation &+= 1; s.pending = nil; s.expectedPID = nil; s.previewID = nil; s.previewedID = nil
+            s.invalidate()
             s.previewActivationPIDs.removeAll()
         }
     }
@@ -133,7 +158,9 @@ final class FocusCoordinator: @unchecked Sendable {
     /// Model a dispatched preview activation without raising any real window.
     func markPreviewActivationForTesting(_ pid: pid_t) { _ = state.withValue { $0.previewActivationPIDs.insert(pid) } }
     /// Model a switch whose activation request has been sent but not delivered.
-    func markDispatchedForTesting(_ pid: pid_t) { state.withValue { $0.expectedPID = pid; $0.dispatchedPID = pid } }
+    func markDispatchedForTesting(_ pid: pid_t) {
+        state.withValue { $0.expected = ($0.expected?.id ?? TargetID(process: UUID()), pid); $0.dispatchedPID = pid }
+    }
     #endif
     func configureCursorMovement(_ enabled: Bool) { state.withValue { $0.moveCursorToSelectedWindow = enabled } }
     func submit(_ id: TargetID, moveCursor: Bool = true) {
@@ -141,11 +168,12 @@ final class FocusCoordinator: @unchecked Sendable {
         let start = state.withValue { s in
             // An already submitted preview activation can be delivered after this
             // final intent. Keep recognizing those events until selection completes.
-            s.previewID = nil; s.previewedID = nil
-            Self.supersede(&s, by: s.registry[id]?.process.pid)
-            s.generation &+= 1; s.pending = (id, s.generation)
+            let target = s.registry[id]
+            Self.supersede(&s, by: target?.process.pid)
+            s.invalidate()
+            s.pending = (id, s.generation)
             s.cursorGeneration = moveCursor && s.moveCursorToSelectedWindow ? s.generation : nil
-            s.expectedPID = s.registry[id]?.process.pid
+            s.expected = target.map { (id, $0.process.pid) }
             if s.running { return false }; s.running = true; return true
         }
         if start { queue.async { [self] in drain() } }
@@ -156,9 +184,9 @@ final class FocusCoordinator: @unchecked Sendable {
         // Each accepted action is independent: quickly acting on a second app must
         // not cancel the first quit/restore request. Only focus is latest-wins.
         let target = state.withValue { s in
-            s.previewID = nil; s.previewedID = nil; s.previewActivationPIDs.removeAll()
+            s.previewActivationPIDs.removeAll()
             Self.supersede(&s)
-            s.generation &+= 1; s.pending = nil; s.expectedPID = nil
+            s.invalidate()
             return s.registry[id]
         }
         guard let target else {
@@ -270,7 +298,9 @@ final class FocusCoordinator: @unchecked Sendable {
     private func drain() {
         while let request = state.withValue({ s -> (TargetID, UInt64, FocusTarget?)? in
             guard let pending = s.pending else { s.running = false; return nil }
-            s.pending = nil; return (pending.0, pending.1, s.registry[pending.0])
+            s.pending = nil
+            let target = s.expected?.id == pending.0 ? s.registry[pending.0] : nil
+            return (pending.0, pending.1, target)
         }) {
             Trace.signposter.emitEvent("focusWorkerStart")
             guard let target = request.2 else { finish(request.0, request.1, false, "That window is no longer available."); continue }
@@ -278,7 +308,7 @@ final class FocusCoordinator: @unchecked Sendable {
         }
     }
     private func current(_ generation: UInt64, _ id: TargetID) -> Bool {
-        state.withValue { $0.generation == generation && $0.registry[id] != nil }
+        state.withValue { $0.generation == generation && $0.expected?.id == id }
     }
     private func focus(_ id: TargetID, generation: UInt64, target: FocusTarget) {
         // AX calls targeting this process enter AppKit synchronously on the caller's
@@ -329,8 +359,11 @@ final class FocusCoordinator: @unchecked Sendable {
             guard started.duration(to: .now) < .milliseconds(700) else {
                 finish(id, generation, false, "Activation expired before dispatch."); return
             }
-            guard current(generation, id), let app = NSRunningApplication(processIdentifier: target.process.pid), !app.isTerminated,
-                  target.process.launchDate == nil || target.process.launchDate == app.launchDate else { return }
+            guard current(generation, id) else { return }
+            guard let app = NSRunningApplication(processIdentifier: target.process.pid), !app.isTerminated,
+                  target.process.launchDate == nil || target.process.launchDate == app.launchDate else {
+                finish(id, generation, false, "That application is no longer running."); return
+            }
             // Recorded together with the last generation check, so a switch replaced a moment
             // later knows whether its activation is already on its way.
             let preview = state.withValue { s -> Bool? in
@@ -363,6 +396,14 @@ final class FocusCoordinator: @unchecked Sendable {
             probeQueue.async { [self] in verifyFocus(id, generation: generation, target: target, started: started, attempt: attempt, repaired: repaired) }
         }
     }
+    /// A background app's focused window cannot confirm a switch. Avoid waiting for
+    /// another AX round trip to that app before checking for activation again.
+    static func matchesFocus(frontmostPID: pid_t, target: FocusTarget, focusedWindow: () -> AXUIElement?) -> Bool {
+        guard frontmostPID == target.process.pid else { return false }
+        guard let window = target.window else { return true }
+        guard let focused = focusedWindow() else { return false }
+        return CFEqual(focused, window.handle.element)
+    }
     private func verifyFocus(_ id: TargetID, generation: UInt64, target: FocusTarget, started: ContinuousClock.Instant, attempt: Int, repaired: Bool) {
         assertTargetThread(target)
         guard current(generation, id) else { return }
@@ -374,12 +415,9 @@ final class FocusCoordinator: @unchecked Sendable {
         var pid: pid_t = 0
         if let front = axElement(frontValue) { AXUIElementGetPid(front, &pid) }
         guard current(generation, id) else { return }
-        var exact = target.window == nil
-        if let window = target.window {
-            let (_, focused) = axValue(target.process.focusApp.element, kAXFocusedWindowAttribute)
-            if let element = axElement(focused) { exact = CFEqual(element, window.handle.element) }
-        }
-        if pid == target.process.pid && exact {
+        if Self.matchesFocus(frontmostPID: pid, target: target, focusedWindow: {
+            axElement(axValue(target.process.focusApp.element, kAXFocusedWindowAttribute).1)
+        }) {
             Trace.signposter.emitEvent("focusObserved")
             let elapsed = started.duration(to: .now).components
             Trace.log.info("Focus observed after \(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000, privacy: .public) ms, \(attempt, privacy: .public) rechecks")
@@ -448,18 +486,19 @@ final class FocusCoordinator: @unchecked Sendable {
         _ = CGWarpMouseCursorPosition(center)
     }
     private func finish(_ id: TargetID, _ generation: UInt64, _ observed: Bool, _ message: String) {
-        if !observed { Trace.log.notice("Focus not confirmed: \(message, privacy: .public)") }
         Task { @MainActor [self] in
-            guard current(generation, id) else { return }
             let preview = state.withValue { s -> Bool? in
+                // A failed request may already have lost its registry entry. Its
+                // generation still distinguishes it from any newer switch.
                 guard s.generation == generation else { return nil }
-                s.expectedPID = nil; s.dispatchedPID = nil
+                s.expected = nil; s.dispatchedPID = nil
                 if s.previewID == id { s.previewedID = observed ? id : nil; return true }
                 // A failed selection may have left the last preview in front.
                 if observed { s.previewActivationPIDs.removeAll() }
                 return false
             }
             guard let preview else { return }
+            if !observed { Trace.log.notice("Focus not confirmed: \(message, privacy: .public)") }
             if preview {
                 if observed { onPreviewRaised?(id) }
                 return

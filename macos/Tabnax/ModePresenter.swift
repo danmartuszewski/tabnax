@@ -24,13 +24,15 @@ import TabnaxCore
     required init?(coder: NSCoder) { fatalError("Programmatic views only") }
 
     @discardableResult func configure(tokens: ThemeTokens, embedded: Bool, cornerRadius: CGFloat) -> ThemeSurfaceStyle {
-        configuration = (tokens, embedded, cornerRadius)
         let supportsGlass: Bool
         if #available(macOS 26.0, *) { supportsGlass = true } else { supportsGlass = false }
         let style = tokens.surfaceStyle.resolved(
             reduceTransparency: snapshotFallback || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
             increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
             supportsLiquidGlass: supportsGlass)
+        if style == activeStyle, let configuration, configuration.tokens == tokens,
+           configuration.embedded == embedded, configuration.radius == cornerRadius { return style }
+        configuration = (tokens, embedded, cornerRadius)
         if style != activeStyle {
             contents.removeFromSuperview()
             if #available(macOS 26.0, *), let glass = effect as? NSGlassEffectView { glass.contentView = nil }
@@ -459,9 +461,9 @@ struct SwitcherDisplay: Equatable {
         if !embedded { onSurfaces?(ordered.flatMap(\.surfaceFrames)) }
     }
     func dismiss() {
+        guard !ordered.isEmpty else { return }
         state.cancel(); pendingQuery = nil
         for copy in ordered { copy.dismiss() }
-        if ordered.isEmpty { primary.dismiss() }
         for (id, copy) in mirrors { copy.peerMenuTracking = false; retired[id] = copy }
         mirrors.removeAll(); ordered.removeAll(); inventory.removeAll(); owner = primary; menuOwner = nil
         primary.peerMenuTracking = false
@@ -553,7 +555,9 @@ struct SwitcherDisplay: Equatable {
     var displayBounds: CGRect?
     var sharedBeaconBank = false
     var showsPlaques = true
-    var additionalReservedFrames: [CGRect] = []
+    var additionalReservedFrames: [CGRect] = [] { didSet {
+        if oldValue != additionalReservedFrames { needsFullPresent = true }
+    } }
     private var plaqueRows: [TargetID: TargetRow] = [:]
     /// Closed Beacons labels, kept with their row. Creating the window is most of the cost.
     private var plaquePool: [(panel: SwitcherPanel, row: TargetRow)] = []
@@ -611,14 +615,15 @@ struct SwitcherDisplay: Equatable {
     }
     private var captionHeight: CGFloat { (embedded ? 22 : 30) + (settings.appearance.scale.factor-1)*14 }
     private var sectionHeight: CGFloat { 32 * settings.appearance.scale.factor }
-    var embedded = false
+    var embedded = false { didSet { if oldValue != embedded { needsFullPresent = true } } }
     var embeddedView: NSView { surface }
-    var previewOnly = false
+    var previewOnly = false { didSet { if oldValue != previewOnly { needsFullPresent = true } } }
     var allowsDesktopSpotlight = true { didSet { if oldValue != allowsDesktopSpotlight { needsFullPresent = true } } }
+    private var spotlightNeedsUpdate = false
     var desktopSpotlightReady = true {
-        didSet { if oldValue != desktopSpotlightReady { needsFullPresent = true } }
+        didSet { if oldValue != desktopSpotlightReady { spotlightNeedsUpdate = true } }
     }
-    var previewSize: CGSize?
+    var previewSize: CGSize? { didSet { if oldValue != previewSize { needsFullPresent = true } } }
     /// Icons per row in Reel, as last laid out.
     private(set) var columns: Int?
     var onChoose: ((TargetID, UInt64) -> Void)?
@@ -945,10 +950,14 @@ struct SwitcherDisplay: Equatable {
             guard let self, !Task.isCancelled, generation == preparationGeneration, !lastState.active else { return }
             let native = appearance.source == .system ? content.effectiveAppearance : NSAppearance(named: appearance.source == .dark ? .darkAqua : .aqua)!
             let palette = ThemeTokens.resolve(appearance, dark: native.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+            // Instantiate native glass while hidden. The opening rechecks the resolved
+            // style, including any intervening system contrast/transparency changes.
+            surface.configure(tokens: palette, embedded: false, cornerRadius: 20)
             while let pending = pendingPreparation {
                 guard !Task.isCancelled, generation == preparationGeneration, !lastState.active else { return }
                 pendingPreparation = nil
-                var state = SelectionState(); state.configure(mode: settings.mode); state.update(pending.snapshot)
+                var state = SelectionState(); state.configure(mode: settings.mode)
+                state.open(snapshot: pending.snapshot, ordering: settings.traversalOrder, memory: nil)
                 // Bound retained preparation for large tab catalogues. Finish this bounded
                 // pass before consuming newer metadata so frequently changing titles cannot
                 // starve rows at the end of the catalogue.
@@ -961,7 +970,8 @@ struct SwitcherDisplay: Equatable {
                     let started = CACurrentMediaTime()
                     repeat {
                         let target = targets[index]
-                        let row = rows[target.id] ?? TargetRow(); rows[target.id] = row
+                        let row = rows[target.id] ?? recycledRows.popLast() ?? TargetRow()
+                        rows[target.id] = row
                         row.style = appearance; row.compact = false
                         row.grouped = state.mode == .canopy || state.mode == .fold; row.poster = state.mode == .reel
                         // Never change the layout of an attached, retained row while hidden.
@@ -1006,14 +1016,17 @@ struct SwitcherDisplay: Equatable {
         Trace.log.info("perf: present entry t=\(CACurrentMediaTime(), privacy: .public) mode=\(state.mode.rawValue, privacy: .public)")
         let previousStatus = lastStatus, previousMode = shownMode
         let opening = shownMode != state.mode || lastState.session != state.session || (!previewOnly && !panel.isVisible)
-        // Catalogue publishes arrive in bursts while the panel is open (every process answers
-        // the on-open refresh separately) and most change nothing on screen.
-        if !opening, !needsFullPresent, !embedded, !previewOnly, status == lastStatus, icons == lastIcons, state.rendersSame(as: lastState) {
+        let canReuse = !opening && !needsFullPresent && !embedded && status == lastStatus && icons == lastIcons
+        let sameLists = canReuse && state.sharesPresentationLists(with: lastState)
+        // A preview finishing changes the desktop overlay independently of the rows.
+        if canReuse && state.rendersSame(as: lastState) {
+            if spotlightNeedsUpdate { updateSpotlight(state) }
             lastState = state; return
         }
         lastIcons = icons; lastStatus = status
         if opening {
-            dismiss(); shownMode = state.mode
+            if shownMode != nil { dismiss() }
+            shownMode = state.mode
             sessionPlacement = settings.placement(for:state.mode)
             let focused = state.snapshot.windows.first { $0.id == state.focusHistory.current }.flatMap { cocoaBounds($0.bounds) }
             let mouse = NSEvent.mouseLocation
@@ -1029,6 +1042,12 @@ struct SwitcherDisplay: Equatable {
         }
         if opening || lastState.prefix != state.prefix || lastState.query != state.query { wheel.reset() }
         lastState = state
+        // Fold changes the entire child pane when its app highlight moves.
+        if sameLists && state.mode != .fold {
+            moveHighlight(to: state.highlightedAction)
+            updateSpotlight(state)
+            return
+        }
         frameMatches = state.displayMatches; frameMatchIDs = Set(frameMatches.map(\.id)); frameHighlight = state.highlightedAction
         frameDisplayTargets = state.displayTargets
         frameMinimizedOwners = Set(state.snapshot.windows.filter { $0.minimized && $0.available && $0.isRunning }.map(\.groupOwner))
@@ -1050,10 +1069,7 @@ struct SwitcherDisplay: Equatable {
         // Borders and rules are the text colour mixed into the surface rather than a system
         // separator, so they stay in family with every theme and both appearances.
         let strong = settings.appearance.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        if allowsDesktopSpotlight && !trackingMenu && !embedded && !previewOnly {
-            desktopSpotlight.present(state, preferences: settings.appearance.desktopSpotlight,
-                                     accent: NSColor(tokens.selection), strong: strong, screens: NSScreen.screens.map(\.frame), ready: desktopSpotlightReady)
-        } else { desktopSpotlight.dismiss() }
+        updateSpotlight(state)
         // On glass/frosted surfaces a fully opaque rule reads as a hard seam cut through the
         // blur. Mixing further towards the text colour but drawing it back at partial alpha
         // keeps the line legible while letting it sit on the material like a real hairline.
@@ -1145,13 +1161,9 @@ struct SwitcherDisplay: Equatable {
         footer.stringValue = mode == .reel ? (searchMode ? String(localized: "Tab Choose · ↵ Select") : String(localized: "← → Choose · ↵ Select")) : String(localized: "↑ ↓ Choose · ↵ Select")
         caption.isHidden = mode != .reel
         if mode == .reel {
-            let highlighted = frameDisplayTargets.first { frameHighlight == .target($0.id) }
             caption.font = .systemFont(ofSize: (embedded ? 11 : 13)*settings.appearance.scale.factor, weight: .medium)
             caption.textColor = NSColor(tokens.text)
-            caption.stringValue = highlighted.map { target in
-                let name = target.title == target.app || target.title.isEmpty ? target.app : "\(target.title) — \(target.app)"
-                return [name, TargetRow.stateText(target)].filter { !$0.isEmpty }.joined(separator: " · ")
-            } ?? ""
+            updateCaption()
         }
         let footerTip = searchMode ? String(localized: "Use the arrows or Tab to move the highlight, then Return to select.") : String(localized: "Type an item's letters to select it immediately. Use the arrows or Tab to move the highlight.")
         if footer.toolTip != footerTip { footer.toolTip = footerTip }
@@ -1174,7 +1186,9 @@ struct SwitcherDisplay: Equatable {
         }
         placeControls(at: height)
         layingOutBody = true
-        virtualizing = !embedded && frameDisplayTargets.count > 128
+        // Even a medium-sized desktop can fill several screens. Only attach
+        // rows in and around the viewport once the list exceeds a typical grid.
+        virtualizing = !embedded && frameDisplayTargets.count > 48
         virtualRows.removeAll(keepingCapacity: true)
         desiredBodyViews.removeAll(keepingCapacity: true)
         frameRules.removeAll(keepingCapacity: true)
@@ -1325,17 +1339,7 @@ struct SwitcherDisplay: Equatable {
         if ownsInput && !embedded && !previewOnly && !searchMode && (opening || previouslySearching) { panel.makeFirstResponder(panel) }
         previouslySearching = searchMode
         if !embedded { onSurfaces?([panel.frame] + plaques.values.filter(\.isVisible).map(\.frame)) }
-        if cursorMoved, let highlight = frameHighlight {
-            // Fold apps are keyboard destinations too.
-            let selected: NSView?
-            switch highlight {
-            case .target(let id): selected = rows[id]
-            case .branch(let code): selected = familyButtons[code]
-            }
-            if case .target(let id) = highlight, let item = virtualRows.first(where: { $0.target.id == id }) {
-                body.scrollToVisible(item.frame)
-            } else if let selected, selected.superview === body { body.scrollToVisible(selected.frame) }
-        }
+        if cursorMoved { revealHighlight() }
         layingOutBody = false
         materializeViewport()
         if opening && !embedded && !previewOnly {
@@ -1369,6 +1373,53 @@ struct SwitcherDisplay: Equatable {
             Trace.signposter.emitEvent("presentationPrepared")
             Trace.log.info("perf: presentationPrepared session=\(state.session, privacy: .public) t=\(CACurrentMediaTime(), privacy: .public)")
         }
+    }
+    private func updateSpotlight(_ state: SelectionState) {
+        spotlightNeedsUpdate = false
+        let preferences = settings.appearance.desktopSpotlight
+        guard preferences.enabled, allowsDesktopSpotlight, !trackingMenu, !embedded, !previewOnly else {
+            desktopSpotlight.dismiss(); return
+        }
+        let strong = settings.appearance.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        desktopSpotlight.present(state, preferences: preferences, accent: NSColor(tokens.selection),
+                                 strong: strong, screens: NSScreen.screens.map(\.frame), ready: desktopSpotlightReady)
+    }
+    private func updateCaption() {
+        let highlighted = frameDisplayTargets.first { frameHighlight == .target($0.id) }
+        caption.stringValue = highlighted.map { target in
+            let name = target.title == target.app || target.title.isEmpty ? target.app : "\(target.title) — \(target.app)"
+            return [name, TargetRow.stateText(target)].filter { !$0.isEmpty }.joined(separator: " · ")
+        } ?? ""
+    }
+    private func moveHighlight(to highlight: NavigationAction?) {
+        func select(_ action: NavigationAction?, _ selected: Bool) {
+            guard case .target(let id) = action else { return }
+            rows[id]?.setRowSelected(selected)
+            plaqueRows[id]?.setRowSelected(selected)
+            virtualElements[id]?.setAccessibilityValue(selected ? "Selected" : "")
+        }
+        select(frameHighlight, false)
+        frameHighlight = highlight
+        select(highlight, true)
+        if lastState.mode == .reel { updateCaption() }
+        let viewport = scroll.contentView.bounds
+        layingOutBody = true
+        revealHighlight()
+        layingOutBody = false
+        if virtualizing && viewport != scroll.contentView.bounds { materializeViewport() }
+    }
+    private func revealHighlight() {
+        guard let frameHighlight else { return }
+        let frame: CGRect?
+        switch frameHighlight {
+        case .target(let id) where virtualizing:
+            frame = virtualRows.first { $0.target.id == id }?.frame
+        case .target(let id):
+            frame = rows[id].flatMap { $0.superview === body ? $0.frame : nil }
+        case .branch(let code):
+            frame = familyButtons[code]?.frame
+        }
+        if let frame, !scroll.contentView.bounds.contains(frame) { body.scrollToVisible(frame) }
     }
     private func announce(_ message: String) {
         NSAccessibility.post(element: panel, notification: .announcementRequested,
@@ -1979,6 +2030,20 @@ private final class TargetRow: SessionButton {
     static func stateText(_ target: Target) -> String {
         !target.available ? String(localized: "Unavailable") : !target.isRunning ? String(localized: "Launch") : target.minimized ? String(localized: "Minimized") : target.hidden ? String(localized: "Hidden app") : target.elsewhere ? String(localized: "Elsewhere") : ""
     }
+    func setRowSelected(_ selected: Bool) {
+        guard binding?.selected != selected else { return }
+        binding?.selected = selected
+        applySelection()
+    }
+    private func applySelection() {
+        guard let binding else { return }
+        let selected = binding.selected, tokens = binding.tokens, outline = binding.outline
+        let strong = binding.style.strongOutlines || binding.contrast
+        layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)) : themeRowFill(tokens, card: outline != nil)).cgColor
+        layer?.borderWidth = strong ? 2 : selected || outline != nil ? 1 : 0
+        layer?.borderColor = (selected ? NSColor(tokens.selection) : outline ?? NSColor.separatorColor).cgColor
+        if selected != boundSelected { setAccessibilityValue(selected ? "Selected" : ""); boundSelected = selected }
+    }
     func bind(_ target: Target, image: NSImage?, matches: Bool, selected: Bool, tokens: ThemeTokens, addressOverride: String? = nil,
               typed: Int = 0, current: Bool = false, outline: NSColor? = nil, radius: CGFloat = 7,
               containsMinimizedWindows: Bool = false) {
@@ -2030,9 +2095,8 @@ private final class TargetRow: SessionButton {
         minimizedBadge.isHidden = !target.available || !target.isRunning || !(target.minimized || containsMinimizedWindows)
         minimizedBadge.apply(tokens, strong: strong)
         alphaValue = matches && !(poster && !target.available) ? 1 : 0.4; isEnabled = target.available
-        layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)) : themeRowFill(tokens, card: outline != nil)).cgColor
         layer?.cornerRadius = radius
-        layer?.borderWidth = strong ? 2 : selected || outline != nil ? 1 : 0; layer?.borderColor = (selected ? NSColor(tokens.selection) : outline ?? NSColor.separatorColor).cgColor
+        applySelection()
         // Tooltip and accessibility registration are the costly part of a rebind; most frames
         // only move the highlight, so they are rewritten only when their text changed.
         let minimizedContext = containsMinimizedWindows ? String(localized: "Contains minimized windows") : ""
@@ -2043,7 +2107,6 @@ private final class TargetRow: SessionButton {
         let spoken = "\(target.address.uppercased()), \(context), \(target.title)\(spokenState.isEmpty ? "" : ", " + spokenState)\(filteredSuffix)"
         if spoken != boundSpoken { setAccessibilityLabel(spoken); boundSpoken = spoken }
         if target.address != boundAddress { setAccessibilityIdentifier("target-\(target.address)"); boundAddress = target.address }
-        if selected != boundSelected { setAccessibilityValue(selected ? "Selected" : ""); boundSelected = selected }
         currentDot.isHidden = tile || !current
         if fontsChanged || oldHeading != heading.stringValue || oldDetail != detail.stringValue || oldAddress != address.stringValue {
             needsLayout = true

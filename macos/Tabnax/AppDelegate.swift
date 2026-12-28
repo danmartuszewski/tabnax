@@ -213,11 +213,16 @@ import UniformTypeIdentifiers
             let newlyOpened = state.active && !switcherWasOpen
             let newlyClosed = !state.active && switcherWasOpen
             switcherWasOpen = state.active
-            // Committing an already-previewed app may produce no new OS activation.
-            // Once closed, sample actual foreground even while focus verification finishes.
-            if newlyClosed { shortcutExceptions.refresh(acceptPreview: true) }
-            let missingLabels = state.targets.filter { $0.address.isEmpty }.count
-            let status = missingLabels > 0 ? String(localized:"Some shortcuts are unavailable. Search or click to select a window.")
+            guard state.active else {
+                presenter.dismiss()
+                // Committing a preview may produce no new OS activation.
+                if newlyClosed {
+                    shortcutExceptions.refresh(acceptPreview: true)
+                    presenter.prepare(mappedSnapshot, icons: presentationIcons)
+                }
+                return
+            }
+            let status = state.hasUnassignedShortcuts ? String(localized:"Some items have no shortcut. Use the arrow keys or search to select them.")
                 : browserIssueMessage()
                 ?? ""
             presenter.desktopSpotlightReady = focus.previewedID != nil && focus.previewedID == InputRouter.previewTarget(in: state, enabled: preferences.document.appearance.desktopSpotlight.previewsWindows)
@@ -225,7 +230,6 @@ import UniformTypeIdentifiers
             // present() submits the opening frame before we enqueue discovery. Merely
             // dispatching refresh asynchronously does not give deferred drawing priority.
             if newlyOpened { DispatchQueue.main.async { [weak self] in self?.catalogue.refresh(); self?.browsers?.refreshForOpening() } }
-            if !state.active { presenter.prepare(mappedSnapshot, icons: presentationIcons) }
         }, onSelect: { [weak self,focus,browserIDs,launcher] id in
             if browserIDs.withValue({$0.contains(id)}) { Task { @MainActor in self?.browsers?.select(id) } }
             else if launcher.submit(id) { focus.cancel() }
@@ -243,6 +247,15 @@ import UniformTypeIdentifiers
             // invalidation point without WindowCatalogue needing its own icon-change hook.
             presentationIconsCache = nil
             rawRegistry = registry; rawSnapshot = snapshot; rawSnapshot.tabs = browsers?.targets ?? []; publishCatalogue()
+        }
+        catalogue.onHistoryChange = { [weak self] history, revision in
+            guard let self else { return }
+            // Recency affects the next opening. Keep the existing browser owners, exclusions,
+            // labels and cached icons, and leave the current switcher's order frozen.
+            rawSnapshot.history = history; rawSnapshot.revision = revision
+            mappedSnapshot.history = history; mappedSnapshot.revision = revision
+            input.updateHistory(history, revision: revision)
+            if settingsVisible { settings?.model.receive(rawSnapshot,session:labelSession,icons:presentationIcons) }
         }
         presenter.onSurfaces = { [weak self] frames in
             let top = NSScreen.screens.first?.frame.maxY ?? 0

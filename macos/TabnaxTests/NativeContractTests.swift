@@ -575,7 +575,7 @@ final class NativeContractTests: XCTestCase {
         router.update(.init(windows: [windows[0], windows[2]], history: history))
         await drainInput()
         XCTAssertTrue(router.stateForTesting.active)
-        _ = router.routeForTesting(modifiers([]).1)
+        _ = router.routeForTesting(modifierEvent(55, flags: []).1)
         XCTAssertFalse(router.stateForTesting.active)
     }
     @MainActor func testQuickSwapsReturnToTheFirstWindowBeforeFocusIsConfirmed() async {
@@ -734,6 +734,37 @@ final class NativeContractTests: XCTestCase {
             _ = quick.replayForTesting(snapshot: snapshot, settings: settings, events: [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand), modifierEvent(55, flags: [])])
             XCTAssertEqual(tapped.withValue { $0 }.count, 1, "\(behavior): a quick Command–Tab commits the highlighted window like the macOS switcher")
         }
+    }
+    func testCommandTabSwitchesAwayFromTheCurrentWindowBeforeHistoryFillsIn() {
+        let windows = ["j", "k"].map { Target(id: .init(process: UUID(), window: UUID()), app: $0, title: $0, address: $0, foldAddress: $0) }
+        let apps = windows.map { Target(id: .init(process: $0.id.process), app: $0.app, title: $0.app, foldAddress: $0.foldAddress) }
+        var history = FocusHistory(); history.observe(windows[0].id)
+        let snapshot = CatalogueSnapshot(windows: windows, apps: apps, history: history)
+        for mode in DisplayMode.allCases {
+            let selected = Locked<[TargetID]>([])
+            let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {}, onHealth: { _ in })
+            var settings = SettingsDocument(); settings.activation.behavior = .hold; settings.activation.quietReturn = true
+            _ = router.replayForTesting(snapshot: snapshot, mode: mode, settings: settings, events: [
+                event(48, flags: .maskCommand), event(48, false, flags: .maskCommand), modifiers([])
+            ])
+            XCTAssertEqual(selected.withValue { $0 }, [windows[1].id], mode.rawValue)
+        }
+    }
+    func testFocusOnlyUpdatesWaitForNextOpeningAndKeepAddresses() {
+        let windows = ["j", "k", "l"].map { Target(id: .init(process: UUID(), window: UUID()), app: "App", title: $0, address: $0) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        let router = InputRouter(onState: { _ in }, onSelect: { _ in }, onCancel: {}, onHealth: { _ in })
+        let tap = [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand)]
+        _ = router.replayForTesting(snapshot: .init(windows: windows, history: history), events: tap)
+        let before = router.stateForTesting
+        history.observe(windows[2].id)
+        router.updateHistory(history, revision: 42)
+        XCTAssertEqual(router.stateForTesting, before)
+        for (_, key) in [event(53, flags: .maskCommand), event(53, false), modifierEvent(55, flags: [])] + tap { _ = router.routeForTesting(key) }
+        XCTAssertEqual(router.stateForTesting.openingHistory, history)
+        XCTAssertEqual(router.stateForTesting.highlightedAction, .target(windows[0].id))
+        XCTAssertEqual(router.stateForTesting.snapshot.windows, windows)
+        XCTAssertEqual(router.stateForTesting.snapshot.revision, 42)
     }
     func testShiftTabIsNavigationUnderTheDefaultShortcut() {
         let selected = Locked<[TargetID]>([])
@@ -951,6 +982,63 @@ final class NativeContractTests: XCTestCase {
         ])
         XCTAssertEqual(selected.withValue { $0 }, [a], "quietReturn must only hide the panel, never change which window is selected")
     }
+    @MainActor func testQuietReturnReconcilesLiveWindowsWithoutRevealingOrPreviewing() async {
+        var settings = SettingsDocument(); settings.activation.useCommandTab()
+        settings.activation.behavior = .hold; settings.activation.quietReturn = true
+        let frame = CGRect(x: 10, y: 10, width: 400, height: 300)
+        let windows = ["j", "k", "l"].map { Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: $0, address: $0, bounds: frame) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        let tap = [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand)]
+        for removed in [false, true] {
+            let previews = Locked<[TargetID]>([]), selected = Locked<[TargetID]>([])
+            let router = InputRouter(onState: { _ in }, onSelect: { id in selected.withValue { $0.append(id) } }, onCancel: {},
+                onPreview: { id in if let id { previews.withValue { $0.append(id) } } }, onHealth: { _ in })
+            var snapshot = CatalogueSnapshot(windows: windows, history: history)
+            _ = router.replayForTesting(snapshot: snapshot, settings: settings, events: tap)
+            snapshot.windows[1].title = "Renamed"
+            if removed { snapshot.windows.remove(at: 1) }
+            router.markRunningForTesting()
+            router.update(snapshot)
+            router.clearRunningForTesting() // Only the queued update should run, never the real reveal timer.
+            await drainInput()
+            XCTAssertTrue(previews.withValue { $0.isEmpty })
+            XCTAssertFalse(router.presentationPendingForTesting)
+            if !removed {
+                XCTAssertEqual(router.stateForTesting.highlightedTarget?.title, "Renamed")
+                for (_, key) in tap { XCTAssertTrue(router.routeForTesting(key)) }
+                XCTAssertTrue(router.presentationPendingForTesting, "Cycling reveals the list immediately")
+                XCTAssertEqual(previews.withValue { $0 }, [windows[2].id])
+            }
+            _ = router.routeForTesting(modifierEvent(55, flags: []).1)
+            XCTAssertFalse(router.stateForTesting.active)
+            XCTAssertEqual(selected.withValue { $0 }, removed ? [] : [windows[2].id])
+        }
+    }
+    @MainActor func testQueuedDismissalCannotRevealTheNextQuietTap() async {
+        var settings = SettingsDocument(); settings.activation.useCommandTab()
+        settings.activation.behavior = .hold; settings.activation.quietReturn = true
+        let windows = ["j", "k"].map { Target(id: .init(process: UUID(), window: UUID()), app: "Fixture", title: $0, address: $0) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        let closed = expectation(description: "First session dismissed")
+        let router = InputRouter(onState: { state in
+            XCTAssertFalse(state.active); XCTAssertEqual(state.session, 1)
+            closed.fulfill()
+        }, onSelect: { _ in }, onCancel: {}, onHealth: { _ in })
+        let tap = [event(48, flags: .maskCommand), event(48, false, flags: .maskCommand)]
+        _ = router.replayForTesting(snapshot: .init(windows: windows, history: history), settings: settings,
+                                    events: tap + [modifiers([])] + tap)
+        XCTAssertTrue(router.stateForTesting.active); XCTAssertEqual(router.stateForTesting.session, 2)
+        await fulfillment(of: [closed], timeout: 3)
+    }
+    @MainActor func testActivationWhileClosedDoesNotPublishAnotherDismissal() async {
+        let router = InputRouter(onState: { _ in XCTFail("No panel to dismiss") }, onSelect: { _ in }, onCancel: {},
+                                 onPreview: { _ in XCTFail("No preview to change") }, onHealth: { _ in })
+        router.markRunningForTesting(); defer { router.clearRunningForTesting() }
+        router.hideForActivation(ownSwitch: true)
+        router.hideForActivation()
+        await drainInput()
+        XCTAssertFalse(router.presentationPendingForTesting)
+    }
     func testHeldKeysRevealTheListAfterAQuietReturn() {
         let a = TargetID(process: UUID(), window: UUID()), b = TargetID(process: UUID(), window: UUID())
         var history = FocusHistory(); history.observe(a); history.observe(b)
@@ -1047,6 +1135,92 @@ final class NativeContractTests: XCTestCase {
 }
 
 final class ExactWindowIntegrationTests: XCTestCase {
+    // Self-targeted work stays on the main actor. An expired lifetime prevents
+    // even an app-only request from ever activating the test host.
+    private func inertTarget(_ id: TargetID) -> FocusTarget {
+        let handle = AXHandle(AXUIElementCreateApplication(getpid()))
+        let process = Tabnax.ProcessInfo(token: id.process, pid: getpid(), name: "Fixture", app: handle, launchDate: .distantPast)
+        let window = id.window == nil ? nil : WindowRecord(id: id, handle: handle, title: "Fixture", minimized: false, available: true)
+        return FocusTarget(process: process, window: window)
+    }
+
+    func testFocusVerificationOnlyReadsAWindowForTheForegroundTarget() {
+        let id = TargetID(process: UUID(), window: UUID())
+        let target = inertTarget(id), app = inertTarget(TargetID(process: id.process))
+        var reads = 0
+        func read() -> AXUIElement? { reads += 1; return target.process.app.element }
+        XCTAssertFalse(FocusCoordinator.matchesFocus(frontmostPID: 0, target: target, focusedWindow: read))
+        XCTAssertTrue(FocusCoordinator.matchesFocus(frontmostPID: getpid(), target: app, focusedWindow: read))
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(FocusCoordinator.matchesFocus(frontmostPID: getpid(), target: target, focusedWindow: read))
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(FocusCoordinator.matchesFocus(frontmostPID: getpid(), target: target) { nil })
+    }
+
+    @MainActor func testRetiringTheExactWindowReleasesFocusAndRecognizesItsLateActivation() async {
+        let coordinator = FocusCoordinator(), id = TargetID(process: UUID(), window: UUID())
+        let app = TargetID(process: id.process), owner = inertTarget(app)
+        coordinator.update([id: inertTarget(id), app: owner])
+        let rejected = expectation(description: "Retired window rejected")
+        coordinator.onOutcome = { outcome in
+            XCTAssertEqual(outcome.id, id); XCTAssertFalse(outcome.observed)
+            rejected.fulfill()
+        }
+        coordinator.submit(id)
+        coordinator.markDispatchedForTesting(getpid())
+        XCTAssertNil(coordinator.observationToken)
+        coordinator.update([app: owner])
+        XCTAssertFalse(coordinator.hasPendingFocus); XCTAssertNotNil(coordinator.observationToken)
+        XCTAssertTrue(coordinator.consumeSupersededActivation(getpid()))
+        XCTAssertFalse(coordinator.consumeSupersededActivation(getpid()))
+        await fulfillment(of: [rejected], timeout: 3)
+    }
+
+    @MainActor func testRetiredRequestCannotClearANewerSwitchAndStaleProcessesReleaseFocus() async {
+        let coordinator = FocusCoordinator(), id = TargetID(process: UUID(), window: UUID())
+        let next = TargetID(process: id.process), owner = inertTarget(next)
+        coordinator.update([id: inertTarget(id), next: owner])
+        let rejected = expectation(description: "Only the latest switch reports failure")
+        coordinator.onOutcome = { outcome in
+            XCTAssertEqual(outcome.id, next); XCTAssertFalse(outcome.observed)
+            rejected.fulfill()
+        }
+        // Submit the replacement before main-actor delivery of the first failure.
+        coordinator.submit(id)
+        coordinator.update([next: owner])
+        coordinator.submit(next)
+        XCTAssertTrue(coordinator.hasPendingFocus)
+        await fulfillment(of: [rejected], timeout: 3)
+        XCTAssertFalse(coordinator.hasPendingFocus); XCTAssertNotNil(coordinator.observationToken)
+    }
+
+    @MainActor func testRetiringAPreviewPreservesOnlyAlreadyDispatchedActivations() {
+        let coordinator = FocusCoordinator(), id = TargetID(process: UUID(), window: UUID())
+        for dispatched in [false, true] {
+            coordinator.update([id: inertTarget(id)])
+            coordinator.preview(id)
+            if dispatched { coordinator.markPreviewActivationForTesting(getpid()) }
+            coordinator.update([:])
+            XCTAssertFalse(coordinator.hasPendingFocus)
+            XCTAssertEqual(coordinator.isPreviewActivation(getpid()), dispatched)
+            XCTAssertEqual(coordinator.observationToken == nil, dispatched)
+        }
+        coordinator.externalActivation(getpid() + 1)
+        XCTAssertNotNil(coordinator.observationToken)
+    }
+
+    @MainActor func testRapidPreviewsOnlyAccessTheLastWindow() async {
+        let coordinator = FocusCoordinator()
+        let ids = (0..<3).map { _ in TargetID(process: UUID(), window: UUID()) }
+        coordinator.update(Dictionary(uniqueKeysWithValues: ids.map { ($0, inertTarget($0)) }))
+        let accessed = expectation(description: "One preview reached the AX boundary")
+        coordinator.onSelfAccessForTesting = { accessed.fulfill() }
+        coordinator.onOutcome = { _ in XCTFail("A preview cannot commit a switch") }
+        for id in ids { coordinator.preview(id) }
+        await fulfillment(of: [accessed], timeout: 3)
+        coordinator.cancel()
+    }
+
     @MainActor func testSelfTargetAccessUsesMainThreadEvenWhenSubmittedFromWorkers() async {
         let coordinator = FocusCoordinator(), id = TargetID(process: UUID(), window: UUID())
         let app = AXHandle(AXUIElementCreateApplication(getpid()))
@@ -1122,8 +1296,7 @@ final class ExactWindowIntegrationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         let app = AXHandle(AXUIElementCreateApplication(process.processIdentifier))
-        let (_, raw) = axValue(app.element, kAXWindowsAttribute)
-        let windows = try XCTUnwrap(raw as? [AXUIElement])
+        let windows = await VerificationHarness.fixtureWindows(app).map(\.element)
         XCTAssertEqual(windows.count, 3)
         let chosen = try XCTUnwrap(windows.first { element in
             let (_, value) = axValue(element, kAXIdentifierAttribute)
@@ -2606,14 +2779,16 @@ final class SearchShortcutContractTests: XCTestCase {
             }
         }
     }
-    func testSearchInvocationDisarmsExistingHoldSessionAndKeepsFrozenOrdering() {
+    @MainActor func testSearchInvocationDisarmsExistingHoldSessionAndKeepsFrozenOrdering() {
         var settings = SettingsDocument(); settings.searchActivation.enabled = true
+        settings.activation.useCommandTab()
         settings.activation.behavior = .hold; settings.activation.quietReturn = true
         let router = InputRouter(onState: { _ in }, onSelect: { _ in XCTFail("Search must not commit on release") }, onCancel: {}, onHealth: { _ in })
-        let events = [event(49, flags: [.maskControl,.maskAlternate]), event(49,.keyUp),
+        let events = [event(48, flags: .maskCommand), event(48,.keyUp),
                       event(49, flags: [.maskControl,.maskShift]), event(49,.keyUp), event(59,.flagsChanged)]
         let source = snapshot
         _ = router.replayForTesting(snapshot: source, settings: settings, events: events.map { ($0.type,$0) })
+        XCTAssertTrue(router.presentationPendingForTesting, "Search reveals an existing quiet session")
         XCTAssertEqual(router.stateForTesting.session, 1)
         XCTAssertEqual(router.stateForTesting.query, ""); XCTAssertEqual(router.stateForTesting.openingHistory, source.history)
     }

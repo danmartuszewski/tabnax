@@ -103,7 +103,7 @@ final class InputRouter: @unchecked Sendable {
             return
         }
         let worker = Thread { [self] in
-            state.configure(mode: mode); state.update(snapshot)
+            state.configure(mode: mode)
             let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
                 | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
                 | (1 << CGEventType.otherMouseDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
@@ -118,7 +118,7 @@ final class InputRouter: @unchecked Sendable {
                 return
             }
             let loop = CFRunLoopGetCurrent()!
-            let shouldStop = bridge.withValue { $0.loop = loop; state.update($0.snapshot); return $0.stopRequested }
+            let shouldStop = bridge.withValue { $0.loop = loop; return $0.stopRequested }
             if shouldStop { CFMachPortInvalidate(tap); bridge.withValue { $0.running = false; $0.loop = nil }; return }
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)!
             CFRunLoopAddSource(loop, source, .commonModes)
@@ -146,8 +146,17 @@ final class InputRouter: @unchecked Sendable {
         }
         if enqueue { perform { [self] in
             let latest = bridge.withValue { b in b.snapshotPending = false; return b.snapshot }
-            state.update(state.active ? state.snapshot.reconcilingLive(latest) : latest); if state.active { publish() }
+            // Closed sessions read the latest bridge snapshot directly on opening.
+            guard state.active else { return }
+            state.update(state.snapshot.reconcilingLive(latest))
+            // A disappearing target must still disarm release, but background updates
+            // must never reveal the panel or raise a preview during a quiet tap.
+            if quietSession != state.session { publish() }
         } }
+    }
+    func updateHistory(_ history: FocusHistory, revision: UInt64) {
+        // The current session keeps its opening history, even during a preview.
+        bridge.withValue { $0.snapshot.history = history; $0.snapshot.revision = revision }
     }
     func configureSearchMemory(_ memory: SearchMemory?) {
         bridge.withValue { b in
@@ -187,18 +196,18 @@ final class InputRouter: @unchecked Sendable {
     }
     /// Returns whether the session opened on the previously used window.
     @discardableResult private func openSession(_ trace: ActivationTrace) -> Bool {
-        bridge.withValue { $0.menuSession = nil; $0.menuDisarmSession = nil }
+        let (source, ordering, memory) = bridge.withValue { b in
+            b.menuSession = nil; b.menuDisarmSession = nil
+            return (b.snapshot, b.settings.traversalOrder, b.searchMemory)
+        }
         actionPreviewSuspended = false
         cycledWhileHeld = false; modifiersHeldSinceOpen = false; restoredWhileHeld = nil; previewedDuringSession = false
-        state.cancel()
-        state.configure(ordering: bridge.withValue { $0.settings.traversalOrder })
-        var snapshot = bridge.withValue { $0.snapshot }
+        var snapshot = source
         if CACurrentMediaTime() - unconfirmedAt >= Self.unconfirmedLifetime { unconfirmed.removeAll() }
         for id in unconfirmed { snapshot.history.observe(id) }
         snapshot.history.retain(live: Set(snapshot.windows.map(\.id)))
-        state.update(snapshot)
-        state.configureSearch(memory: bridge.withValue { $0.searchMemory })
-        let onPrevious = state.open(), preparedAt = CACurrentMediaTime()
+        let onPrevious = state.open(snapshot: snapshot, ordering: ordering, memory: memory)
+        let preparedAt = CACurrentMediaTime()
         pendingActivationTrace = trace
         Trace.signposter.emitEvent("activationStatePrepared", "session=\(trace.session, privacy: .public)")
         // Keep the existing state-ready marker for earlier Instruments traces.
@@ -283,7 +292,11 @@ final class InputRouter: @unchecked Sendable {
     }
     /// Our own switch arriving is not confirmation yet; any other app coming forward overrules it.
     func hideForActivation(ownSwitch: Bool = false) {
-        perform { [self] in if !ownSwitch { unconfirmed.removeAll() }; state.cancel(); publish() }
+        perform { [self] in
+            if !ownSwitch { unconfirmed.removeAll() }
+            guard state.active else { return }
+            state.cancel(); publish()
+        }
     }
     /// A switch that did not land must not decide where the next quick swap goes.
     func forgetUnconfirmedSwitches() { perform { [self] in unconfirmed.removeAll() } }
@@ -365,20 +378,17 @@ final class InputRouter: @unchecked Sendable {
         guard quietSession == session, state.active, state.session == session else { return }
         publish()
     }
-    /// `silent` still records the state for `bridge.latest` but never schedules `onState`, so
-    /// the switcher panel never appears on screen for this publish.
-    private func publish(silent: Bool = false) {
+    private func publish() {
         // Submit on the input lane so a committed selection/cancellation cannot be
         // overtaken by an older main-thread presentation requesting a preview.
         quietSession = nil
         let enabled = bridge.withValue { $0.settings.appearance.desktopSpotlight.previewsWindows }
-        let preview = silent || actionPreviewSuspended ? nil : Self.previewTarget(in: state, enabled: enabled)
+        let preview = actionPreviewSuspended ? nil : Self.previewTarget(in: state, enabled: enabled)
         if preview != nil { previewedDuringSession = true }
         onPreview(preview)
         let enqueue = bridge.withValue { b in
             b.latest = state
             if let trace = pendingActivationTrace { b.activationTrace = trace; pendingActivationTrace = nil }
-            guard !silent else { return false }
             if b.activationTrace != nil, b.activationTrace?.publishedAt == nil { b.activationTrace?.publishedAt = CACurrentMediaTime() }
             guard !b.presentationPending else { return false }
             b.presentationPending = true; return true
@@ -591,14 +601,14 @@ final class InputRouter: @unchecked Sendable {
                     // further cycling, modifiersReleased() commits straight to the previous
                     // window and the panel is never seen. Cycling further (below) always
                     // publishes normally, so continuing to hold still reveals the switcher.
-                    let quiet = heldActivation && onPrevious && settings.activation.quietReturnEnabled
-                    publish(silent: quiet)
-                    if quiet {
+                    if heldActivation && onPrevious && settings.activation.quietReturnEnabled {
+                        // Keep this opening on the input thread. A queued dismissal from
+                        // the previous tap must still read its own state from bridge.latest.
                         let session = state.session; quietSession = session
                         DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now()+Self.quietRevealDelay) { [weak self] in
                             self?.perform { [weak self] in self?.revealIfStillHeld(session) }
                         }
-                    }
+                    } else { publish() }
                 }
                 return nil
             }

@@ -115,6 +115,67 @@ private func interleaved() -> (CatalogueSnapshot, [Target]) {
     #expect(state.highlightedAction == .target(byUse[0].id))
 }
 
+@Test func freshOpeningReplacesOldSearchAndUsesTheLatestSnapshotInEveryLayout() {
+    let (snapshot, _) = interleaved()
+    for mode in DisplayMode.allCases {
+        for order in TraversalOrder.allCases {
+            var state = SelectionState(); state.configure(mode: mode)
+            state.open(snapshot: snapshot, ordering: .recent, memory: SearchMemory())
+            _ = state.handle(.beginSearch); _ = state.handle(.query("Two"))
+            let version = state.queryRevision, session = state.session
+            var latest = snapshot
+            latest.history.observe(snapshot.windows[1].id)
+            latest.windows[0].title = "Renamed"
+            var expected = SelectionState(); expected.configure(mode: mode)
+            expected.configure(ordering: order); expected.update(latest)
+            let previous = expected.open()
+            #expect(state.open(snapshot: latest, ordering: order, memory: nil) == previous)
+            #expect(state.session == session + 1 && state.queryRevision == version)
+            #expect(state.query == nil && state.prefix.isEmpty && state.searchMemory == nil)
+            #expect(state.openingHistory == latest.history)
+            #expect(state.targets == expected.targets && state.displayMatches == expected.displayTargets)
+            #expect(state.navigationItems == expected.navigationItems)
+            #expect(state.highlightedAction == expected.highlightedAction)
+            let original = state
+            _ = state.handle(.next)
+            #expect(state.sharesPresentationLists(with: original))
+            _ = state.handle(.beginSearch)
+            #expect(!state.sharesPresentationLists(with: original))
+        }
+    }
+}
+
+@Test func firstRecentOpeningSkipsTheCurrentWindowWithoutInventingHistory() {
+    let a = window("A","j",fold:"a"), b = window("B","k",fold:"b")
+    let apps = [a,b].map { Target(id: .init(process: $0.id.process), app: $0.app, title: $0.app, foldAddress: $0.foldAddress) }
+    var history = FocusHistory(); history.observe(a.id)
+    for mode in DisplayMode.allCases {
+        var state = SelectionState(); state.configure(mode: mode)
+        let snapshot = CatalogueSnapshot(windows: [a,b], apps: apps, history: history)
+        let previous = state.open(snapshot: snapshot, ordering: .recent, memory: nil)
+        #expect(!previous)
+        #expect(state.openingHistory.previous == nil)
+        _ = state.handle(.beginSearch); _ = state.handle(.escape)
+        #expect(state.commitHighlight() == .selected(b.id))
+        state.open(snapshot: .init(windows: [a], apps: [apps[0]], history: history), ordering: .recent, memory: nil)
+        #expect(state.commitHighlight() == .selected(a.id))
+    }
+}
+
+@Test func shortcutWarningOnlyCountsAvailableRows() {
+    let a = window("A","j",fold:"a")
+    let app = Target(id: .init(process: a.id.process), app: "A", title: "A", foldAddress: "a")
+    var missing = window("B","")
+    var state = SelectionState()
+    state.open(snapshot: .init(windows: [a], apps: [app]), ordering: .recent, memory: nil)
+    #expect(!state.hasUnassignedShortcuts)
+    state.update(.init(windows: [a,missing], apps: [app]))
+    #expect(state.hasUnassignedShortcuts)
+    missing.available = false
+    state.update(.init(windows: [a,missing], apps: [app]))
+    #expect(!state.hasUnassignedShortcuts)
+}
+
 @Test func appsWithListedWindowsHaveNoRowOfTheirOwnButKeepTheirLetter() {
     var (snapshot, _) = interleaved()
     let idle = Target(id:TargetID(process:UUID()),app:"Idle",title:"Idle",address:"i")

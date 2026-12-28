@@ -21,7 +21,21 @@ public enum TraversalOrder: String, Codable, CaseIterable, Sendable {
     }
     internal func sorted(_ targets: [Target], history: FocusHistory) -> [Target] {
         guard self != .stable else { return targets }
-        let recent = Dictionary(uniqueKeysWithValues: ([history.current].compactMap { $0 } + history.recent).enumerated().map { ($1, $0) })
+        if self == .recent {
+            // Only the bounded focus history can move. Keep all other windows and
+            // tabs in catalogue order without sorting the entire desktop.
+            let ids = [history.current].compactMap { $0 } + history.recent
+            guard !ids.isEmpty else { return targets }
+            let ranks = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            var recent = [Target?](repeating: nil, count: ids.count)
+            var rest: [Target] = []
+            rest.reserveCapacity(targets.count)
+            for target in targets {
+                if let rank = ranks[target.id] { recent[rank] = target }
+                else { rest.append(target) }
+            }
+            return recent.compactMap { $0 } + rest
+        }
         func stateRank(_ t: Target) -> Int {
             if !t.isRunning { return 5 }
             if !t.available { return 4 }
@@ -32,10 +46,7 @@ public enum TraversalOrder: String, Codable, CaseIterable, Sendable {
         }
         return targets.enumerated().sorted { a, b in
             switch self {
-            case .stable: break
-            case .recent:
-                let ar = recent[a.element.id] ?? .max, br = recent[b.element.id] ?? .max
-                if ar != br { return ar < br }
+            case .stable, .recent: break
             case .alphabetical:
                 let app = a.element.app.localizedStandardCompare(b.element.app)
                 if app != .orderedSame { return app == .orderedAscending }

@@ -282,6 +282,7 @@ public struct SelectionState: Equatable, Sendable {
     public private(set) var targets: [Target] = [] { didSet { derived = .init() } }
     public var matches: [Target] {
         if query != nil { return searchMatches }
+        if prefix.isEmpty { return targets }
         if mode == .fold, let family = foldFamily {
             return targets.filter { ($0.groupOwner) == family.id.process && ($0.address.isEmpty || $0.address.hasPrefix(prefix)) }
         }
@@ -291,7 +292,14 @@ public struct SelectionState: Equatable, Sendable {
     /// A closed assigned app, and an app whose windows or tabs are already listed, stay
     /// addressable (their letters still work) without taking up a row.
     public var displayTargets: [Target] { memoized(\.displayTargets) { arranged(drawn(targets)) } }
-    public var displayMatches: [Target] { memoized(\.displayMatches) { computeDisplayMatches() } }
+    public var displayMatches: [Target] {
+        if query == nil && prefix.isEmpty { return displayTargets }
+        return memoized(\.displayMatches) { computeDisplayMatches() }
+    }
+    /// Containers with listed children intentionally have no flat address.
+    public var hasUnassignedShortcuts: Bool {
+        displayTargets.contains { $0.available && $0.address.isEmpty }
+    }
     private func computeDisplayMatches() -> [Target] {
         let visible = drawn(matches)
         // Ranked results keep their score order; grouped layouts only gather each app's together.
@@ -367,17 +375,27 @@ public struct SelectionState: Equatable, Sendable {
         if active, let highlighted, highlightedAction != highlighted { highlightLost = true }
     }
     public private(set) var session: UInt64 = 0
+    /// A new session needs no reconciliation with the previous cursor, search or labels.
+    @discardableResult public mutating func open(snapshot: CatalogueSnapshot, ordering: TraversalOrder, memory: SearchMemory?) -> Bool {
+        self.snapshot = snapshot
+        self.ordering = ordering
+        searchMemory = memory
+        return open()
+    }
     /// Opens on the window used before the current one, like the system switcher, so Enter (or
     /// letting go in hold behavior) returns to it. Capture the chosen presentation order
     /// without changing addresses; the starting highlight still follows recency. Returns whether such a window was found.
     @discardableResult public mutating func open() -> Bool {
         session &+= 1; pointerFocus = nil; prefix = ""; cursor = 0; query = nil; highlightLost = false
+        searchMatches = []; queryHasTerms = false
         openingHistory = snapshot.history; captureOrder(); active = true
-        guard let index = openingIndex else { return false }
-        cursor = index; return true
+        let start = openingPosition
+        cursor = start.index
+        return start.hasPrevious
     }
     /// Where the highlight starts, and where it returns after leaving search or a prefix.
-    private var openingIndex: Int? {
+    private var openingIndex: Int { openingPosition.index }
+    private var openingPosition: (index: Int, hasPrevious: Bool) {
         let items = navigationItems
         for id in focusHistory.recent {
             guard let target = targets.first(where: { $0.id == id && $0.available }) else { continue }
@@ -387,19 +405,26 @@ public struct SelectionState: Equatable, Sendable {
                 case .branch(let code): return snapshot.apps.contains { $0.foldAddress == code && $0.id.process == target.groupOwner }
                 }
             }
-            if let index { return index }
+            if let index { return (index, true) }
         }
-        // Reel promises the previous window beside the current one. Right after launch that is
-        // not known yet, so start on the neighbour instead of on the window already in use.
-        if mode == .reel, items.count > 1, let current = focusHistory.current, items[0].action == .target(current) { return 1 }
-        return nil
+        // On first use the recency list often only knows the current window.
+        // Highlight its neighbour without treating a guess as a known quick return.
+        if sessionOrder == .recent, items.count > 1, let current = focusHistory.current {
+            switch items[0].action {
+            case .target(current): return (1, false)
+            case .branch(let code) where snapshot.apps.contains(where: { $0.id.process == current.process && $0.foldAddress == code }):
+                return (1, false)
+            default: break
+            }
+        }
+        return (0, false)
     }
     /// Drops the typed prefix. Fold goes back to the app it was showing; other layouts go back
     /// to the opening highlight.
     private mutating func leavePrefix() {
         let family = mode == .fold ? foldFamily : nil
         prefix = ""
-        cursor = family.flatMap { app in navigationItems.firstIndex { $0.action == .branch(app.foldAddress) } } ?? openingIndex ?? 0
+        cursor = family.flatMap { app in navigationItems.firstIndex { $0.action == .branch(app.foldAddress) } } ?? openingIndex
     }
     public mutating func cancel() { pointerFocus = nil; active = false; prefix = ""; cursor = 0; query = nil }
     public mutating func select(_ id: TargetID) -> SelectionEffect {
@@ -428,11 +453,10 @@ public struct SelectionState: Equatable, Sendable {
     /// that switch is confirmed. Nil when it cannot be told, or when the app is already in
     /// front: a tab change inside one browser must not make its window the one to return to.
     public func windowExpected(after id: TargetID) -> TargetID? {
-        let windows = snapshot.windows.filter(\.available)
-        if windows.contains(where: { $0.id == id }) { return id }
+        if snapshot.windows.contains(where: { $0.id == id && $0.available }) { return id }
         guard let target = targets.first(where: { $0.id == id }), target.isRunning,
               openingHistory.current?.process != target.groupOwner else { return nil }
-        let own = windows.filter { $0.id.process == target.groupOwner }
+        let own = snapshot.windows.filter { $0.id.process == target.groupOwner && $0.available }
         return openingHistory.recent.first { recent in own.contains { $0.id == recent } } ?? (own.count == 1 ? own[0].id : nil)
     }
     /// Arrow keys across the layout: Fold steps into and out of an app, Canopy moves between
@@ -530,8 +554,8 @@ public struct SelectionState: Equatable, Sendable {
         case .lateral, .vertical: return .none // Handled above.
         case .navigate(let steps): cursor = max(0,min(max(0,navigationCount-1),cursor+steps)); return .changed
         case .dismiss: cancel(); return .cancelled
-        case .beginSearch: query = ""; prefix = ""; refreshSearch(); cursor = openingIndex ?? 0; return .changed
-        case .query(let value): guard query != nil else { return .none }; queryRevision &+= 1; query = String(value.prefix(1024)); refreshSearch(); cursor = hasSearchTerms ? 0 : openingIndex ?? 0; return .changed
+        case .beginSearch: query = ""; prefix = ""; refreshSearch(); cursor = openingIndex; return .changed
+        case .query(let value): guard query != nil else { return .none }; queryRevision &+= 1; query = String(value.prefix(1024)); refreshSearch(); cursor = hasSearchTerms ? 0 : openingIndex; return .changed
         case .prefix(let value):
             if mode == .fold, query == nil,
                let exact = targets.first(where: { $0.address == value && $0.available }) {
@@ -540,7 +564,7 @@ public struct SelectionState: Equatable, Sendable {
             guard query == nil, targets.contains(where: { $0.address.hasPrefix(value) && $0.address != value }) else { return .none }
             prefix = value; cursor = 0; return .changed
         case .escape:
-            if query != nil { query = nil; prefix = ""; refreshSearch(); cursor = openingIndex ?? 0; return .changed }
+            if query != nil { query = nil; prefix = ""; refreshSearch(); cursor = openingIndex; return .changed }
             if !prefix.isEmpty { leavePrefix(); return .changed }
             cancel(); return .cancelled
         case .backspace:
@@ -601,6 +625,12 @@ public struct FocusHistory: Equatable, Sendable {
 }
 
 public extension SelectionState {
+    /// Cursor and pointer changes share the same lists. A new session, query, prefix
+    /// or catalogue always invalidates this identity, even when the counts match.
+    func sharesPresentationLists(with other: Self) -> Bool {
+        derived.memo === other.derived.memo
+    }
+
     var foldFamilies: [Target] {
         // Hoisted so targets/foldFamily (each an O(n) scan) aren't rebuilt on every app in the filter.
         let processes = Set(targets.map { $0.groupOwner }), currentFamily = foldFamily
@@ -629,6 +659,7 @@ public extension SelectionState {
             && cursor == other.cursor && pointerFocus == other.pointerFocus && query == other.query
             && ordering == other.ordering && focusHistory == other.focusHistory && snapshot.alphabet == other.snapshot.alphabet
             && snapshot.allocated == other.snapshot.allocated && targets == other.targets && snapshot.apps == other.snapshot.apps
+            && (query == nil || searchMatches == other.searchMatches)
     }
 }
 

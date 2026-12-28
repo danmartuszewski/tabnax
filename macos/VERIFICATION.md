@@ -2,6 +2,22 @@
 
 This record covers the current native settings implementation, separately from the browser design study and earlier native feasibility builds. Environment: Apple silicon, macOS 26.6.2, Xcode 27 / Swift 6.4; deployment target macOS 15 arm64. macOS 15 itself has not been exercised.
 
+## App switching and desktop previews (December 28)
+
+The optimized Swift fixtures compared the previous revision (`98f7b4f`) with this change. Each fixture used 100 windows across 10 apps, 30 entries in focus history and most-recently-used ordering.
+
+| Median time | Before | After |
+| --- | ---: | ---: |
+| Prepare a Shore selection | 318 µs | 77 µs |
+| Move the highlight in Shore | 571 µs | 363 µs |
+| Move the highlight in Canopy | 1,523 µs | 188 µs |
+| Move the highlight in Reel | 662 µs | 227 µs |
+| Move the highlight in Beacons | 1,112 µs | 196 µs |
+
+Selection preparation used 300 samples after 50 warm-ups. Highlight measurements used 120 steps after five warm-ups, timing presentation and AppKit layout in an offscreen 1080 × 800 Graphite panel without icons. These measurements exclude keyboard delivery, the compositor, desktop previews and the destination app's response. Some steps that scroll new rows into view still take longer than the median.
+
+All 136 core tests and 197 native tests passed. XCTest skipped one Accessibility-dependent integration test. The Debug executable passed all 22 checks against three real fixture windows with identical titles using existing Accessibility access. Those checks included raising a preview above another app, exact selection, minimized and hidden restoration, and focus history. The tests used synthetic input and controlled windows. Physical shortcut timing and other Spaces were not measured.
+
 ## Reel, Settings redesign and faster switching (December 22)
 
 | Check | Result |

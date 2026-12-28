@@ -35,6 +35,21 @@ import TabnaxCore
         } catch { print("Own selection report failed: \(error)"); exit(1) }
         exit(passed ? 0 : 1)
     }
+    // The fixture can write its NSWindow report before it can answer its first
+    // AX request. Retry only that startup timeout, leaving production limits intact.
+    static func fixtureWindows(_ app: AXHandle) async -> [AXHandle] {
+        for attempt in 0..<3 {
+            let (timedOut, windows): (Bool, [AXHandle]) = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let (status, value) = axValue(app.element, kAXWindowsAttribute)
+                    continuation.resume(returning: (status == .cannotComplete, (value as? [AXUIElement] ?? []).map(AXHandle.init)))
+                }
+            }
+            if !timedOut || attempt == 2 { return windows }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return []
+    }
     static func run(fixturePath: String, outputPath: String) async {
         var results: [[String: Any]] = []
         let trusted = AXIsProcessTrusted()
@@ -57,12 +72,7 @@ import TabnaxCore
             try? await Task.sleep(for: .milliseconds(50))
         }
         let app = AXHandle(AXUIElementCreateApplication(fixture.processIdentifier))
-        let windows: [AXHandle] = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let (_, value) = axValue(app.element, kAXWindowsAttribute)
-                continuation.resume(returning: (value as? [AXUIElement] ?? []).map(AXHandle.init))
-            }
-        }
+        let windows = await fixtureWindows(app)
         results.append(["name": "three duplicate-title windows discovered", "passed": windows.count == 3, "count": windows.count])
         guard windows.count == 3 else { return }
         var identified: [String: AXHandle] = [:]
@@ -174,6 +184,16 @@ import TabnaxCore
         }
         focus.update(registry())
         _ = NSRunningApplication(processIdentifier: fixture.processIdentifier)?.hide()
+        // hide() is asynchronous. Issuing the selection first can leave the
+        // fixture hidden *after* a successful switch and invalidate the history check.
+        var hidden = false
+        for _ in 0..<50 {
+            if let data = try? Data(contentsOf: report),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["hidden"] as? Bool == true { hidden = true; break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        results.append(["name": "fixture is hidden before restoration", "passed": hidden])
         await select(1, name: "hidden application restoration")
         focus.cancel()
         // Exercise the production event-driven catalogue, confined to this fixture.

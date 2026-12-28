@@ -132,6 +132,63 @@ final class RendererPerformanceTests: XCTestCase {
         return presenter
     }
 
+    @MainActor func testMovingTheHighlightUpdatesSelectionAndCaptionWithoutMovingThePanel() throws {
+        for mode in [DisplayMode.shore, .reel, .canopy, .beacons] {
+            let presenter = presenter(); presenter.previewOnly = true
+            defer { presenter.dismiss() }
+            let snapshot = fixture()
+            var state = opened(snapshot, mode: mode)
+            presenter.present(state, icons: [:], status: "")
+            let initial = try XCTUnwrap(presenter.panels.first?.frame)
+            let original = try row(mode == .canopy ? "oj" : "k", in: presenter)
+            let next = try row(mode == .canopy ? "ij" : "j", in: presenter)
+            let selectedColor = original.layer?.backgroundColor
+            XCTAssertEqual(original.accessibilityValue() as? String, "Selected")
+            for id in [snapshot.windows[0].id, snapshot.windows[1].id, snapshot.windows[0].id] {
+                _ = state.handle(.highlight(.target(id)))
+                presenter.desktopSpotlightReady.toggle()
+                presenter.present(state, icons: [:], status: "")
+                let isFirst = id == snapshot.windows[0].id
+                XCTAssertEqual(presenter.panels.first?.frame, initial)
+                XCTAssertEqual(original.accessibilityValue() as? String, isFirst ? "" : "Selected")
+                XCTAssertEqual(next.accessibilityValue() as? String, isFirst ? "Selected" : "")
+                XCTAssertEqual((isFirst ? next : original).layer?.backgroundColor, selectedColor)
+                XCTAssertNotEqual((isFirst ? original : next).layer?.backgroundColor, selectedColor)
+                if mode == .reel {
+                    XCTAssertNotNil(try field(isFirst ? "Alpha one — Alpha" : "Beta one — Beta", in: presenter.embeddedView))
+                }
+            }
+            // A full refresh must see the selection stored on the row, too.
+            presenter.present(state, icons: [:], status: "Status changed")
+            XCTAssertEqual(next.accessibilityValue() as? String, "Selected")
+            XCTAssertEqual(original.accessibilityValue() as? String, "")
+        }
+    }
+
+    @MainActor func testMidSizedListOnlyAttachesNearbyRowsAndScrollsBothDirections() throws {
+        let windows = (0..<100).map {
+            Target(id: .init(process: UUID(), window: UUID()), app: "App", title: "Doc \($0)", address: "j\($0)")
+        }
+        let presenter = presenter(); presenter.previewOnly = true
+        presenter.previewSize = CGSize(width: 440, height: 540)
+        defer { presenter.dismiss() }
+        var state = opened(.init(windows: windows), mode: .shore)
+        presenter.present(state, icons: [:], status: "")
+        let scroll = try XCTUnwrap(descendants(presenter.embeddedView).compactMap { $0 as? NSScrollView }.first)
+        let elements = try XCTUnwrap(scroll.documentView?.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(elements.count, windows.count)
+        for index in [1, 99, 0, 50] {
+            _ = state.handle(.highlight(.target(windows[index].id)))
+            presenter.present(state, icons: [:], status: "")
+            let selected = try row("j\(index)", in: presenter)
+            XCTAssertTrue(scroll.documentVisibleRect.contains(selected.frame))
+            XCTAssertLessThan(targetRows(presenter).count, 20)
+            XCTAssertEqual(selected.accessibilityValue() as? String, "Selected")
+            XCTAssertEqual(elements[index].accessibilityValue() as? String, "Selected")
+            XCTAssertEqual(elements.filter { ($0.accessibilityValue() as? String) == "Selected" }.count, 1)
+        }
+    }
+
     private func opened(_ snapshot: CatalogueSnapshot, mode: DisplayMode = .canopy) -> SelectionState {
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
         return state
