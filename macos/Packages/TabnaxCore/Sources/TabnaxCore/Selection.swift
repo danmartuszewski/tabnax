@@ -348,13 +348,26 @@ public struct SelectionState: Equatable, Sendable {
         let terms = SearchText.terms(query).map(SearchTerm.init)
         queryHasTerms = !terms.isEmpty
         guard !terms.isEmpty else { searchMatches = targets; return }
-        // Stable ties follow catalogue group order in grouped layouts.
-        let base = groupsByApp ? appGroupedOrder(targets) : targets
-        let bonuses = searchMemory?.bonuses(query: query, targets: base) ?? [:]
-        searchMatches = base.enumerated().compactMap { index, target -> (Int, Int, Target)? in
+        // Sort just the hits by score, then by the same group and catalogue order
+        // used for navigation. Avoid copying and grouping every target on each edit.
+        let grouped = groupsByApp
+        var ranks = ownerRanks
+        if grouped {
+            // Owners outside the opening ranks follow in first-seen order, even
+            // when their first window doesn't match the query.
+            var next = (ranks.values.max() ?? -1) + 1
+            for target in targets where ranks[target.groupOwner] == nil {
+                ranks[target.groupOwner] = next
+                next += 1
+            }
+        }
+        let bonuses = searchMemory?.bonuses(query: query, targets: targets) ?? [:]
+        searchMatches = targets.indices.compactMap { index -> (negativeScore: Int, group: Int, index: Int)? in
+            let target = targets[index]
             guard let score = target.searchScore(terms) else { return nil }
-            return (score + (bonuses[target.id] ?? 0), index, target)
-        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map { $0.2 }
+            let rank = grouped ? ranks[target.groupOwner] ?? 0 : 0
+            return (-(score + (bonuses[target.id] ?? 0)), rank, index)
+        }.sorted(by: <).map { targets[$0.index] }
     }
     private var navigationCount: Int { navigationItems.count }
     public mutating func configure(mode: DisplayMode) {

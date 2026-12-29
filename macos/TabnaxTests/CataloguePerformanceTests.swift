@@ -42,6 +42,46 @@ final class CataloguePerformanceTests: XCTestCase {
         }
     }
 
+    @MainActor func testRetiringAWindowThenItsProcessOnlyCancelsTheirOwnRegistrations() async {
+        let process = UUID(), queue = workerQueue()
+        let app = TargetID(process: process)
+        let closed = TargetID(process: process, window: UUID())
+        let sibling = TargetID(process: process, window: UUID())
+        let other = TargetID(process: UUID(), window: UUID())
+        let ids = [app, closed, sibling, other]
+        var retries: [@MainActor () -> Void] = []
+        let pending = expectation(description: "One pending retry per target")
+        pending.expectedFulfillmentCount = ids.count
+        let registrar = CatalogueObserverRegistrar(workers: queue) { _, action in
+            retries.append(action); pending.fulfill()
+        }
+        let calls = Locked([TargetID: Int]())
+        for id in ids {
+            registrar.register(id: id, names: ["title"]) { _ in
+                calls.withValue { $0[id, default: 0] += 1; return $0[id] == 1 ? .cannotComplete : .success }
+            }
+        }
+        await fulfillment(of: [pending], timeout: 3)
+        registrar.invalidate(closed)
+        let replacements = Locked([TargetID]())
+        for id in ids {
+            registrar.register(id: id, names: ["title"]) { _ in
+                replacements.withValue { $0.append(id) }; return .success
+            }
+        }
+        let registered = expectation(description: "Only the retired target needed a new registration")
+        queue.addBarrierBlock { registered.fulfill() }
+        await fulfillment(of: [registered], timeout: 3)
+        XCTAssertEqual(replacements.withValue { $0 }, [closed])
+
+        registrar.invalidate(process: process)
+        retries.forEach { $0() }
+        let finished = expectation(description: "All registration calls returned")
+        queue.addBarrierBlock { finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertEqual(calls.withValue { $0 }, [app: 1, closed: 1, sibling: 1, other: 2])
+    }
+
     @MainActor func testRegistrationTransientRetryBurstIsFinite() async {
         var callbacks: [@MainActor () -> Void] = [], delays: [TimeInterval] = []
         let retries = (1...3).map { expectation(description: "Retry \($0) scheduled") }

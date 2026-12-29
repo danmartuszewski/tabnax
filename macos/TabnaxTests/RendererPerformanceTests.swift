@@ -189,6 +189,69 @@ final class RendererPerformanceTests: XCTestCase {
         }
     }
 
+    @MainActor func testTitleRefreshDoesNotResizeThePanelToItsProvisionalHeight() throws {
+        let presenter = presenter(); presenter.previewOnly = true
+        defer { presenter.dismiss() }
+        var snapshot = fixture(), state = opened(snapshot)
+        presenter.present(state, icons: [:], status: "")
+        let panel = try XCTUnwrap(presenter.panels.first)
+        let initial = panel.frame
+        let resizes = Locked(0)
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification,
+            object: panel, queue: nil) { _ in resizes.withValue { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        snapshot.windows[0].title = "Updated document"
+        state.update(snapshot)
+        presenter.present(state, icons: [:], status: "")
+        XCTAssertNotNil(try field("Updated document", in: row("ij", in: presenter)))
+        XCTAssertEqual(panel.frame, initial)
+        XCTAssertEqual(resizes.withValue { $0 }, 0)
+    }
+
+    @MainActor func testFoldNavigationKeepsTheAppAndItsChildrenInSync() throws {
+        var snapshot = fixture()
+        let presenter = presenter(); presenter.previewOnly = true
+        defer { presenter.dismiss() }
+        var state = opened(snapshot, mode: .fold)
+        func present(_ key: SelectionKey) {
+            _ = state.handle(key)
+            presenter.present(state, icons: [:], status: "")
+        }
+        present(.highlight(.branch("i")))
+        let buttons = descendants(presenter.embeddedView).compactMap { $0 as? NSButton }
+        let alpha = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "family-i" })
+        let beta = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "family-o" })
+        let focusedBorder = alpha.layer?.borderColor
+        present(.highlight(.branch("o")))
+        XCTAssertEqual(beta.layer?.borderColor, focusedBorder)
+        XCTAssertEqual(beta.accessibilityValue() as? String, "Selected")
+        XCTAssertEqual(alpha.accessibilityValue() as? String, "")
+        XCTAssertEqual(targetRows(presenter).map { $0.accessibilityIdentifier() }, ["target-oj"])
+
+        present(.prefix("i"))
+        let first = try row("ij", in: presenter)
+        present(.next)
+        XCTAssertEqual(first.accessibilityValue() as? String, "")
+        XCTAssertEqual(try row("ik", in: presenter).accessibilityValue() as? String, "Selected")
+        XCTAssertEqual(alpha.accessibilityValue() as? String, "Selected")
+
+        present(.beginSearch)
+        for target in [snapshot.windows[0], snapshot.tabs[0], snapshot.windows[1], snapshot.windows[2]] {
+            present(.highlight(.target(target.id)))
+            let isAlpha = target.groupOwner == snapshot.apps[0].id.process
+            XCTAssertEqual(alpha.accessibilityValue() as? String, isAlpha ? "Selected" : "")
+            XCTAssertEqual(beta.accessibilityValue() as? String, isAlpha ? "" : "Selected")
+            XCTAssertEqual(try row(target.foldAddress, in: presenter).accessibilityValue() as? String, "Selected")
+            XCTAssertEqual(targetRows(presenter).count, isAlpha ? 3 : 1)
+        }
+        snapshot.windows[1].available = false
+        state.update(snapshot)
+        presenter.present(state, icons: [:], status: "")
+        XCTAssertFalse(beta.isEnabled)
+        XCTAssertFalse(beta.accessibilityPerformPress())
+    }
+
     private func opened(_ snapshot: CatalogueSnapshot, mode: DisplayMode = .canopy) -> SelectionState {
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
         return state

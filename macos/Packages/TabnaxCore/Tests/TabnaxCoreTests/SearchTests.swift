@@ -35,6 +35,17 @@ private func target(_ title: String, app: String = "Browser", group: String = ""
     }
 }
 
+@Test func searchIndexPreservesPOSIXFoldingAndWordStarts() {
+    let ascii = String((0..<128).map { Character(Unicode.Scalar($0)!) })
+    let folded = ascii.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: SearchText.locale)
+    #expect(SearchText.fold(ascii).utf8.elementsEqual(folded.utf8))
+    for text in ["InputRouter-test 42", "ＩｎｐｕｔＲｏｕｔｅｒ–tést ４２"] {
+        let field = SearchField(text)
+        #expect(String(field.compact) == "inputroutertest42")
+        #expect(field.isStart.indices.filter { field.isStart[$0] } == [0, 5, 11, 15])
+    }
+}
+
 @Test func searchKeepsAllTermsAndFieldBoundaries() {
     let item = target("Web-1 dashboard", app: "Google Chrome", group: "Work_space")
     #expect(search(" workspace  WEB1\tchrome ", in: [item]) == [item.id])
@@ -133,6 +144,29 @@ private func target(_ title: String, app: String = "Browser", group: String = ""
     state.update(.init(windows: [])); #expect(state.select(strong.id) == .none)
 }
 
+@Test func tiedSearchScoresFollowTheWholeCatalogueIncludingUnmatchedWindows() {
+    let a = UUID(), b = UUID(), c = UUID()
+    func window(_ owner: UUID, _ title: String = "report") -> Target {
+        Target(id: .init(process: owner, window: UUID()), app: "Editor", title: title)
+    }
+    let first = window(a, "notes"), ca = window(c), ba = window(b), aa = window(a), cb = window(c)
+    // Only B has a known Fold rank. A's first window still places A before C in grouped modes.
+    let snapshot = CatalogueSnapshot(windows: [first, ca, ba, aa, cb],
+                                     apps: [Target(id: .init(process: b), app: "Editor", title: "Editor")])
+    let cases: [(DisplayMode, [Target])] = [
+        (.fold, [ba, aa, ca, cb]), (.canopy, [aa, ca, cb, ba]), (.beacons, [ca, ba, aa, cb])
+    ]
+    for (mode, expected) in cases {
+        var state = SelectionState()
+        state.configure(mode: mode)
+        state.open(snapshot: snapshot, ordering: .stable, memory: nil)
+        _ = state.handle(.beginSearch)
+        _ = state.handle(.query("report"))
+        #expect(state.matches.map(\.id) == expected.map(\.id), "\(mode)")
+        #expect(state.navigationItems.map(\.action) == expected.map { .target($0.id) }, "\(mode)")
+    }
+}
+
 @Test func rememberedSearchChoicesAreOptionalBoundedPrivateAndCannotChangeAddresses() throws {
     let a = target("Private project draft"), b = target("Private project review")
     var state = SelectionState(); state.update(.init(windows: [a,b])); state.open()
@@ -204,10 +238,28 @@ private func target(_ title: String, app: String = "Browser", group: String = ""
     #expect(state.queryRevision == 4)
 }
 
-/// The scorer as it was before its lookup tables and subsequence pre-check; kept as an oracle.
-private func referenceScore(_ field: SearchField, _ term: String) -> Int? {
-    let compact = field.compact, starts = field.starts, needle = Array(SearchText.compact(term))
-    guard !needle.isEmpty else { return field.text.contains(term) ? 5_000 : nil }
+/// Independently fold and segment the original field before running the unoptimized scorer.
+private func referenceScore(_ field: String, _ term: String) -> Int? {
+    let locale = Locale(identifier: "en_US_POSIX")
+    func fold(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
+    }
+    func separator(_ c: Character) -> Bool { c.isWhitespace || "-_./\\'’‐‑‒–—−".contains(c) }
+    var compact: [Character] = [], starts = Set<Int>(), segment = ""
+    func appendSegment() {
+        guard !segment.isEmpty else { return }
+        starts.insert(compact.count)
+        compact.append(contentsOf: fold(segment))
+        segment = ""
+    }
+    for character in field.folding(options: [.widthInsensitive], locale: locale) {
+        if separator(character) { appendSegment(); continue }
+        if character.isUppercase && segment.last?.isLowercase == true { appendSegment() }
+        segment.append(character)
+    }
+    appendSegment()
+    let needle = Array(term.filter { !separator($0) })
+    guard !needle.isEmpty else { return fold(field).contains(term) ? 5_000 : nil }
     guard needle.count <= compact.count else { return nil }
     if needle == compact { return 8_000 }
     var contiguous: Int?
@@ -244,13 +296,15 @@ private func referenceScore(_ field: SearchField, _ term: String) -> Int? {
 
 @Test func cachedScorerMatchesReferenceScoresExactly() {
     let fields = ["C++ Primer", "Pull request #42 — TabnaxCore", "iTerm2", "Café menu", "ＷＩＤＥ　ｔｅｘｔ", "readme.md",
-                  "SearchField.swift", "a-b_c.d/e", "", "c#", "Design review: Q3 roadmap", "xYz", "ÅngströmLab"]
+                  "SearchField.swift", "a-b_c.d/e", "", "c#", "Design review: Q3 roadmap", "xYz", "ÅngströmLab",
+                  "reactor actor", "a!a", "東京 report"]
     let terms = ["c", "cp", "c++", "prc", "tc", "tabnax", "pr42", "#", "--", "cafe", "wide", "rmd", "sfs", "sf",
-                 "q3", "dr", "rv", "ångström", "al", "xz", "zz", "ab", "abcde", "rea", "ts", "ter2"]
+                 "q3", "dr", "rv", "ångström", "al", "xz", "zz", "ab", "abcde", "rea", "ts", "ter2",
+                 "actor", "aa", "!", "東京", "report"]
     for value in fields {
         let field = SearchField(value)
         for term in SearchText.terms(terms.joined(separator: " ")) {
-            #expect(field.score(SearchTerm(term)) == referenceScore(field, term), "\(value) / \(term)")
+            #expect(field.score(SearchTerm(term)) == referenceScore(value, term), "\(value) / \(term)")
         }
     }
 }

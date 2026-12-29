@@ -5,12 +5,26 @@ import CryptoKit
 /// optional, but a separator-only term still has to occur literally in one field.
 enum SearchText {
     static let locale = Locale(identifier: "en_US_POSIX")
+    private static let separators = Set("-_./\\'’‐‑‒–—−")
     static func fold(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
+        // ASCII has neither width nor accent variants and POSIX case folding is lowercase.
+        if text.utf8.allSatisfy({ $0 < 128 }) { return text.lowercased() }
+        return text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
     }
-    static func isSeparator(_ c: Character) -> Bool { c.isWhitespace || "-_./\\'’‐‑‒–—−".contains(c) }
+    static func isSeparator(_ c: Character) -> Bool { c.isWhitespace || separators.contains(c) }
     static func compact(_ text: String) -> String { text.filter { !isSeparator($0) } }
     static func terms(_ query: String) -> [String] { fold(query).split(whereSeparator: \.isWhitespace).map(String.init) }
+
+    /// A missing bit rules out a match. ASCII characters 64 apart share a bit,
+    /// so a hit still goes through the scorer. Unicode bypasses this check.
+    static func asciiMask(_ characters: [Character]) -> UInt64? {
+        var mask: UInt64 = 0
+        for character in characters {
+            guard let byte = character.asciiValue else { return nil }
+            mask |= 1 &<< byte
+        }
+        return mask
+    }
 }
 
 /// A query term with its separator-free needle, derived once per query instead of once
@@ -18,28 +32,37 @@ enum SearchText {
 struct SearchTerm: Sendable {
     let text: String
     let needle: [Character]
-    init(_ text: String) { self.text = text; needle = Array(SearchText.compact(text)) }
+    let requiredMask: UInt64
+    init(_ text: String) {
+        self.text = text
+        needle = Array(SearchText.compact(text))
+        requiredMask = SearchText.asciiMask(needle) ?? 0
+    }
 }
 
 struct SearchField: Equatable, Sendable {
     let text: String
     let compact: [Character]
-    let starts: Set<Int>
-    /// Per-character lookups for the scorer's inner loop, derived from `compact`/`starts`.
-    private let isStart: [Bool]
+    let isStart: [Bool]
+    private let mask: UInt64
     private let isSymbol: [Bool]
     private let initials: [Character]
     init(_ value: String) {
         text = SearchText.fold(value)
-        var characters: [Character] = [], boundaries = Set<Int>(), segment = ""
+        var characters: [Character] = [], boundaries: [Bool] = [], initials: [Character] = []
+        var segment = ""
         var previous: Character?
         func appendSegment() {
             guard !segment.isEmpty else { return }
-            boundaries.insert(characters.count)
-            characters.append(contentsOf: SearchText.fold(segment))
+            for (index, character) in SearchText.fold(segment).enumerated() {
+                if index == 0 { initials.append(character) }
+                characters.append(character)
+                boundaries.append(index == 0)
+            }
             segment = ""
         }
-        let widthFolded = value.folding(options: [.widthInsensitive], locale: SearchText.locale)
+        let widthFolded = value.utf8.allSatisfy({ $0 < 128 }) ? value
+            : value.folding(options: [.widthInsensitive], locale: SearchText.locale)
         for character in widthFolded {
             if SearchText.isSeparator(character) { appendSegment(); previous = character; continue }
             // Camel-case initials work alongside ordinary word initials. Fold words,
@@ -48,32 +71,36 @@ struct SearchField: Equatable, Sendable {
             segment.append(character); previous = character
         }
         appendSegment()
-        compact = characters; starts = boundaries
-        isStart = characters.indices.map { boundaries.contains($0) }
+        compact = characters
+        mask = SearchText.asciiMask(characters) ?? .max
+        isStart = boundaries
         isSymbol = characters.map { !$0.isLetter && !$0.isNumber }
-        initials = characters.indices.filter { boundaries.contains($0) }.map { characters[$0] }
+        self.initials = initials
     }
     func score(_ term: SearchTerm) -> Int? {
         let needle = term.needle
         guard !needle.isEmpty else { return text.contains(term.text) ? 5_000 : nil }
-        guard needle.count <= compact.count else { return nil }
-        if needle == compact { return 8_000 }
-        // Best contiguous occurrence: whole field, prefix, word prefix, then substring.
-        var contiguous: Int?
-        for start in compact.indices where compact[start] == needle[0] && start + needle.count <= compact.count {
-            if compact[start..<(start + needle.count)].elementsEqual(needle) {
-                let score = start == 0 ? 7_000 : isStart[start] ? 6_000 : 5_000
-                contiguous = max(contiguous ?? 0, score)
+        guard term.requiredMask & mask == term.requiredMask, needle.count <= compact.count else { return nil }
+        if needle.count == compact.count { return needle == compact ? 8_000 : nil }
+        // Prefix and word-prefix matches cannot be beaten by later occurrences.
+        var substring = false
+        for start in 0...(compact.count - needle.count) where compact[start] == needle[0] {
+            if substring && !isStart[start] { continue }
+            if needle.count == 1 || compact[start..<(start + needle.count)].elementsEqual(needle) {
+                if start == 0 { return 7_000 }
+                if isStart[start] { return 6_000 }
+                substring = true
             }
         }
-        if let contiguous { return contiguous }
-        // A lone character is already covered above. Never treat symbols as omissions:
-        // c# cannot become c++, nor can cp skip the ++ in C++ Primer.
+        if substring { return 5_000 }
         guard needle.count >= 2 else { return nil }
         // Every scored match is an ordered subsequence; most fields fail that linear check,
         // so they skip the quadratic scorer below entirely.
         var matched = 0
-        for character in compact where matched < needle.count && character == needle[matched] { matched += 1 }
+        for character in compact where character == needle[matched] {
+            matched += 1
+            if matched == needle.count { break }
+        }
         guard matched == needle.count else { return nil }
         var previous = Array(repeating: Int.min, count: compact.count)
         for i in compact.indices where compact[i] == needle[0] { previous[i] = (isStart[i] ? 100 : 0) - min(i, 100) }

@@ -1063,8 +1063,8 @@ struct SwitcherDisplay: Equatable {
         }
         if opening || lastState.prefix != state.prefix || lastState.query != state.query { wheel.reset() }
         lastState = state
-        // Fold changes the entire child pane when its app highlight moves.
-        if sameLists && state.mode != .fold {
+        // Fold only needs a new child pane when navigation leaves the displayed family.
+        if sameLists && (state.mode != .fold || movingWithinFoldFamily(to: state.highlightedAction)) {
             moveHighlight(to: state.highlightedAction)
             updateSpotlight(state)
             return
@@ -1154,9 +1154,9 @@ struct SwitcherDisplay: Equatable {
         let size = CGSize(width:desiredWidth,height:desiredHeight)
         let frame = embedded ? CGRect(origin:.zero,size:size) : sessionPlacement.frame(size:size,visible:safe)
         let width = frame.width, height = frame.height
-        if !embedded { panel.setFrame(frame, display: false) }
-        surface.frame = CGRect(origin: .zero, size: frame.size)
-        content.frame = CGRect(origin: .zero, size: frame.size)
+        // Measure with the proposed viewport, then resize the panel only once
+        // the body has determined its final height.
+        layingOutBody = true
         // Key map reserves its header so searching never pushes keys down.
         let typingAddress = !searchMode && !state.prefix.isEmpty
         let mapHint = mode == .keyMap && !searchMode && !typingAddress
@@ -1217,8 +1217,6 @@ struct SwitcherDisplay: Equatable {
             closeButton.frame = CGRect(x: width-40, y: height-37, width: 28, height: 26)
             for button in [backButton, helpButton, closeButton, actionsButton] { button.contentTintColor = secondaryText }
         }
-        placeControls(at: height)
-        layingOutBody = true
         // Even a medium-sized desktop can fill several screens. Only attach
         // rows in and around the viewport once the list exceeds a typical grid.
         virtualizing = !embedded && frameDisplayTargets.count > 48
@@ -1243,7 +1241,7 @@ struct SwitcherDisplay: Equatable {
             case .shore: bodyHeight = list(frameMatches, width: bodyWidth, state: state, icons: icons)
             case .keyMap: bodyHeight = keyMap(width: bodyWidth, state: state, icons: icons)
             case .canopy: bodyHeight = canopy(state, width: bodyWidth, icons: icons)
-            case .fold: bodyHeight = fold(state, width: bodyWidth, icons: icons)
+            case .fold: bodyHeight = fold(state, width: bodyWidth, icons: icons, reuseSpine: sameLists)
             case .reel: bodyHeight = reel(shown, width: bodyWidth, state: state, icons: icons)
             case .beacons:
                 let beaconsStart = CACurrentMediaTime()
@@ -1354,25 +1352,25 @@ struct SwitcherDisplay: Equatable {
         // between Fold families. Fewer results should not move the panel under the pointer.
         let requiredHeight = min(safe.height, max(140, sessionHeight, bodyHeight+top+bottomMargin))
         if !embedded { sessionHeight = requiredHeight }
+        var finalFrame = frame
         if !embedded && requiredHeight != height {
-            var grownFrame = sessionPlacement.frame(size: CGSize(width: width, height: requiredHeight), visible: safe)
+            finalFrame = sessionPlacement.frame(size: CGSize(width: width, height: requiredHeight), visible: safe)
             // For a centered keyboard grow down into the available space. Adding an
             // overflow row should not shift the learned locations of all the single keys.
             if mode == .keyMap, sessionPlacement.anchor.coordinates.1 == 0.5,
                state.keyMap.keyboardRows > 0, state.keyMap.overflowRows > 0, requiredHeight > height {
                 let bottom = sessionPlacement.frame(size: safe.size, visible: safe).minY
                 if frame.minY - bottom >= rowHeight + 20 {
-                    grownFrame.size.height = min(grownFrame.height, frame.maxY-bottom)
-                    grownFrame.origin.y = frame.maxY-grownFrame.height
+                    finalFrame.size.height = min(finalFrame.height, frame.maxY-bottom)
+                    finalFrame.origin.y = frame.maxY-finalFrame.height
                 }
             }
-            panel.setFrame(grownFrame, display: false)
-            surface.frame = CGRect(origin: .zero, size: grownFrame.size)
-            content.frame = CGRect(origin: .zero, size: grownFrame.size)
-            let grownHeight = grownFrame.height
-            placeControls(at: grownHeight)
-            scroll.frame = CGRect(x: 18, y: top, width: width-36, height: max(40,grownHeight-top-bottomMargin))
         }
+        if !embedded && panel.frame != finalFrame { panel.setFrame(finalFrame, display: false) }
+        surface.frame = CGRect(origin: .zero, size: finalFrame.size)
+        content.frame = CGRect(origin: .zero, size: finalFrame.size)
+        placeControls(at: finalFrame.height)
+        if finalFrame.height != height { scroll.frame.size.height = max(40, finalFrame.height-top-bottomMargin) }
         // Keep a row that is cut off by scrolling clear of the caption below it.
         if mode == .reel, bodyHeight-SwitcherGeometry.reelGap > scroll.frame.height { scroll.frame.size.height -= 10 }
         body.frame = CGRect(x: 0, y: 0, width: bodyWidth, height: max(bodyHeight, scroll.contentSize.height))
@@ -1736,7 +1734,14 @@ struct SwitcherDisplay: Equatable {
         }
         return y
     }
-    private func fold(_ state: SelectionState, width: CGFloat, icons: [UUID: NSImage]) -> CGFloat {
+    private func movingWithinFoldFamily(to highlight: NavigationAction?) -> Bool {
+        // A branch changes the focus ring on the app itself. Only two child
+        // highlights can share it, including offscreen rows and browser tabs.
+        guard case .target = frameHighlight, case .target(let id) = highlight else { return false }
+        if virtualizing { return virtualRows.contains { $0.target.id == id } }
+        return rows[id]?.superview === body
+    }
+    private func fold(_ state: SelectionState, width: CGFloat, icons: [UUID: NSImage], reuseSpine: Bool) -> CGFloat {
         // While searching, the spine lists only apps with a result and the right side follows
         // the highlighted result's app.
         let searching = state.query != nil
@@ -1793,7 +1798,7 @@ struct SwitcherDisplay: Equatable {
             button.onHover = { [weak self] in self?.hover(.branch(app.foldAddress), session: state.session) }
             button.navigationAction = .branch(app.foldAddress)
             if searching {
-                let first = frameMatches.first { $0.groupOwner == app.id.process && $0.available }
+                let first = familyTargets[app.id.process]?.first(where: \.available)
                 button.navigationAction = first.map { .target($0.id) }
                 button.onPress = nil; button.onHover = nil
                 if let first {
@@ -1805,9 +1810,6 @@ struct SwitcherDisplay: Equatable {
                     }
                 }
             }
-            let buttonFont = NSFont.systemFont(ofSize:13*settings.appearance.scale.factor)
-            if button.font != buttonFont { button.font = buttonFont }
-            button.frame = CGRect(x: 0, y: headingHeight+CGFloat(i)*familyStride, width: familyWidth, height: familyHeight)
             let focused = frameHighlight == .branch(app.foldAddress)
             let selected = app.id == family?.id || focused
             button.layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:focused ? 0.88 : 0.94)) : themeRowFill(tokens, card: false)).cgColor
@@ -1815,6 +1817,19 @@ struct SwitcherDisplay: Equatable {
             let strong = settings.appearance.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             button.layer?.borderColor = (focused ? NSColor(tokens.selection) : cardLine).cgColor
             button.layer?.borderWidth = strong ? 2 : selected ? 1 : 0
+            let value = selected ? String(localized: "Selected") : ""
+            if button.accessibilityValue() as? String != value { button.setAccessibilityValue(value) }
+            let frame = CGRect(x: 0, y: headingHeight+CGFloat(i)*familyStride, width: familyWidth, height: familyHeight)
+            // A different app can be highlighted without any change to the spine.
+            // Keep the search hover handlers and selection current, but leave the
+            // existing icon, text, key cap, badge and accessibility label alone.
+            if reuseSpine && button.frame == frame {
+                attachToBody(button)
+                continue
+            }
+            let buttonFont = NSFont.systemFont(ofSize:13*settings.appearance.scale.factor)
+            if button.font != buttonFont { button.font = buttonFont }
+            button.frame = frame
             button.isEnabled = (searching || !app.foldAddress.isEmpty) && availableOwners.contains(app.id.process)
             let itemCount = familyTargets[app.id.process]?.count ?? 0
             let hasMinimized = frameMinimizedOwners.contains(app.id.process)
@@ -1822,10 +1837,8 @@ struct SwitcherDisplay: Equatable {
             // Accessibility registration and tooltips are costly to rewrite; most frames only
             // move the highlight, so these change only when their text does.
             let spoken = String(localized: "\(app.foldAddress.uppercased()), \(app.app), \(itemCount) items") + (hasMinimized ? ", " + minimizedContext : "")
-            let value = selected ? String(localized: "Selected") : ""
             button.setAccessibilityRole(.button)
             if button.accessibilityLabel() != spoken { button.setAccessibilityLabel(spoken) }
-            if button.accessibilityValue() as? String != value { button.setAccessibilityValue(value) }
             if button.accessibilityIdentifier() != "family-\(app.foldAddress)" { button.setAccessibilityIdentifier("family-\(app.foldAddress)") }
             let tip = hasMinimized ? minimizedContext : nil
             if button.toolTip != tip { button.toolTip = tip }
@@ -1888,7 +1901,7 @@ struct SwitcherDisplay: Equatable {
             frameRules.append((CGRect(x: spine-2, y: 0, width: 1, height: max(height, scroll.contentSize.height)), hairline))
             return height
         }
-        let children = (searching ? frameMatches : state.targets).filter { $0.groupOwner == family.id.process }
+        let children = familyTargets[family.id.process] ?? []
         let childHeading = family.app
         heading(childHeading, x: spine+8, width: width-spine-8)
         let compact = width-spine-8 < 300, childHeight = compact ? tileHeight : rowHeight
