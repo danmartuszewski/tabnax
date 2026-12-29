@@ -18,6 +18,7 @@ Then open [localhost:4173](http://127.0.0.1:4173/). No install, package manager,
 | `styles.css` | Design tokens, desktop artwork, shared switcher styling, five layouts and responsive rules. |
 | `app.js` | Sample destinations, demo input and selection, themes, native gallery and dialogs. |
 | `assets/tabnax-icon.png` | Copy of the native app icon. |
+| `assets/shortcut-diagram.svg`, `assets/layouts-diagram.svg` | Hand-coded README illustrations using fictional tasks and abstract shapes. No desktop captures or app data. |
 | `assets/native/` | Curated copies of the latest native view exports. |
 
 `MODE_INFO`, `TARGETS`, `APPS` and `PANE_INFO` at the top of `app.js` hold the editable demo content. Addresses are explicit and deterministic; filtering never reallocates them. Flat and grouped layouts use separate addresses, as in the native app. Keep labels prefix-free within each layout.

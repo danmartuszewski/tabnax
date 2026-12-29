@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="438" viewBox="0 0 900 438" role="img" aria-labelledby="title description">
+  <title id="title">Six ways to arrange the same windows</title>
+  <desc id="description">Conceptual layouts with one selection in lime. Shore is a list, Key map is a keyboard, Reel is an icon strip, Beacons marks individual windows, Canopy arranges columns, and Fold expands a single group.</desc>
+  <defs>
+    <linearGradient id="panel" x2="1" y2="1">
+      <stop stop-color="#253f43"/>
+      <stop offset="1" stop-color="#16272e"/>
+    </linearGradient>
+    <rect id="tile" width="292" height="213" rx="22" fill="url(#panel)"/>
+    <g id="row">
+      <rect width="146" height="28" rx="7"/>
+      <rect x="7" y="6" width="16" height="16" rx="4" fill="#203538"/>
+      <path d="M33 14h58" stroke="#203538" stroke-linecap="round" stroke-width="5"/>
+      <rect x="125" y="8" width="12" height="12" rx="3" fill="#203538"/>
+    </g>
+    <rect id="key" width="34" height="32" rx="7"/>
+    <g id="column">
+      <rect width="68" height="112" rx="10" fill="#394f53"/>
+      <rect x="9" y="10" width="16" height="16" rx="5"/>
+      <path d="M34 18h21" stroke="#98aea9" stroke-width="5" stroke-linecap="round"/>
+      <rect x="8" y="36" width="52" height="17" rx="5"/>
+      <rect x="8" y="60" width="52" height="17" rx="5"/>
+    </g>
+    <g id="window">
+      <rect width="114" height="70" rx="10" fill="#385055" stroke="#98aea9" stroke-width="2"/>
+      <path d="M1 17h112" stroke="#98aea9" stroke-width="2"/>
+      <path d="M11 9h.1m7 0h.1m7 0h.1" stroke="#98aea9" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="26" font-weight="600" text-anchor="middle" fill="#f3f6ed">
+    <g>
+      <use href="#tile"/>
+      <g transform="translate(73 22)" fill="#98aea9">
+        <use href="#row"/>
+        <use href="#row" y="33" fill="#d4fa91"/>
+        <use href="#row" y="66"/>
+        <use href="#row" y="99"/>
+      </g>
+      <text x="146" y="187">Shore</text>
+    </g>
+    <g transform="translate(304 0)">
+      <use href="#tile"/>
+      <g transform="translate(34 31)" fill="#98aea9">
+        <use href="#key"/><use href="#key" x="40"/><use href="#key" x="80"/><use href="#key" x="120"/><use href="#key" x="160"/>
+        <use href="#key" x="10" y="38"/><use href="#key" x="50" y="38"/><use href="#key" x="90" y="38" fill="#d4fa91"/><use href="#key" x="130" y="38"/><use href="#key" x="170" y="38"/>
+        <use href="#key" x="30" y="76"/><use href="#key" x="70" y="76"/><use href="#key" x="110" y="76"/><use href="#key" x="150" y="76"/>
+      </g>
+      <text x="146" y="187">Key map</text>
+    </g>
+    <g transform="translate(608 0)">
+      <use href="#tile"/>
+      <rect x="20" y="43" width="252" height="84" rx="17" fill="#394f53"/>
+      <rect x="119" y="50" width="54" height="70" rx="12" fill="#d4fa91"/>
+      <g fill="#98aea9">
+        <use href="#key" x="37" y="62"/><use href="#key" x="83" y="62"/>
+        <use href="#key" x="129" y="62" fill="#203538"/>
+        <use href="#key" x="175" y="62"/><use href="#key" x="221" y="62"/>
+      </g>
+      <path d="M50 106h8m38 0h8m84 0h8m38 0h8" stroke="#98aea9" stroke-width="6" stroke-linecap="round"/>
+      <path d="M142 106h8" stroke="#203538" stroke-width="6" stroke-linecap="round"/>
+      <text x="146" y="187">Reel</text>
+    </g>
+    <g transform="translate(0 225)">
+      <use href="#tile"/>
+      <g transform="translate(36 29)">
+        <use href="#window"/>
+        <use href="#window" x="81" y="42"/>
+        <rect x="12" y="29" width="25" height="25" rx="6" fill="#98aea9"/>
+        <rect x="93" y="71" width="25" height="25" rx="6" fill="#d4fa91"/>
+        <rect x="149" y="6" width="63" height="22" rx="7" fill="#98aea9"/>
+      </g>
+      <text x="146" y="187">Beacons</text>
+    </g>
+    <g transform="translate(304 225)">
+      <use href="#tile"/>
+      <g transform="translate(36 29)" fill="#98aea9">
+        <use href="#column"/>
+        <use href="#column" x="76"/>
+        <use href="#column" x="152"/>
+        <rect x="84" y="60" width="52" height="17" rx="5" fill="#d4fa91"/>
+        <rect x="84" y="84" width="52" height="17" rx="5"/>
+      </g>
+      <text x="146" y="187">Canopy</text>
+    </g>
+    <g transform="translate(608 225)">
+      <use href="#tile"/>
+      <g transform="translate(42 29)" fill="#98aea9">
+        <rect width="78" height="112" rx="10" fill="#394f53"/>
+        <rect x="8" y="9" width="62" height="25" rx="6"/>
+        <rect x="8" y="43" width="62" height="25" rx="6" fill="#d4fa91"/>
+        <rect x="8" y="77" width="62" height="25" rx="6"/>
+        <path d="M70 55h25" stroke="#d4fa91" stroke-width="3"/>
+        <rect x="94" y="20" width="114" height="72" rx="10" fill="#394f53"/>
+        <rect x="102" y="27" width="98" height="25" rx="6" fill="#d4fa91"/>
+        <rect x="102" y="60" width="98" height="25" rx="6"/>
+      </g>
+      <text x="146" y="187">Fold</text>
+    </g>
+  </g>
+</svg>

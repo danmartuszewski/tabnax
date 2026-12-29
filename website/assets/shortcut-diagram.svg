@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" viewBox="0 0 900 330" role="img" aria-labelledby="title description">
+  <title id="title">One shortcut, three possible destinations</title>
+  <desc id="description">Hold Command and tap Tab. In this example J selects a draft, K selects research, and L selects an outline. K is highlighted.</desc>
+  <defs>
+    <linearGradient id="desk" x2="1" y2="1">
+      <stop stop-color="#253f43"/>
+      <stop offset="1" stop-color="#101f25"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#b5ec80" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#b5ec80" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="1" fill="#ecfbe9" opacity=".12"/>
+    </pattern>
+    <linearGradient id="key" x2="0" y2="1">
+      <stop stop-color="#fffef5"/>
+      <stop offset="1" stop-color="#e4e9dc"/>
+    </linearGradient>
+    <linearGradient id="selected" x2="1" y2=".6">
+      <stop stop-color="#e4ffad"/>
+      <stop offset="1" stop-color="#bfed79"/>
+    </linearGradient>
+    <g id="cap">
+      <rect x="-3" y="6" width="146" height="136" rx="26" fill="#071919" opacity=".45"/>
+      <rect y="11" width="140" height="124" rx="23" fill="#94a69e"/>
+      <rect y="7" width="140" height="124" rx="23" fill="#c6d0c3"/>
+      <rect width="140" height="124" rx="23" fill="url(#key)" stroke="#fffef5" stroke-width="2"/>
+    </g>
+    <g id="choice">
+      <rect width="300" height="76" rx="19" fill="#2c4246" stroke="#516569" stroke-width="1.5"/>
+      <rect x="14" y="14" width="48" height="48" rx="11" fill="#1d3035" stroke="#617579"/>
+    </g>
+  </defs>
+
+  <rect width="900" height="330" rx="28" fill="url(#desk)"/>
+  <rect width="900" height="330" rx="28" fill="url(#dots)"/>
+  <rect x="420" width="480" height="330" rx="28" fill="url(#light)"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="600">
+    <!-- The opening chord -->
+    <g transform="translate(59 98)" fill="#203538" text-anchor="middle" font-size="21">
+      <use href="#cap"/>
+      <path d="M58 37h24v24H58z M58 37h-9a9 9 0 1 1 9-9v9 M82 37v-9a9 9 0 1 1 9 9h-9 M82 61h9a9 9 0 1 1-9 9v-9 M58 61v9a9 9 0 1 1-9-9h9"
+            fill="none" stroke="#203538" stroke-width="5" stroke-linejoin="round"/>
+      <text x="70" y="105">command</text>
+      <path d="M158 65h24m-12-12v24" stroke="#c3d6cc" stroke-width="4" stroke-linecap="round"/>
+      <use href="#cap" x="200"/>
+      <path d="M240 49h47m-17-17 17 17-17 17m29-37v40"
+            fill="none" stroke="#203538" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="270" y="105">tab</text>
+    </g>
+
+    <!-- Type one of the displayed letters -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M462 165v-76q0-18 18-18h46m-64 94v76q0 18 18 18h46" stroke="#78908e" stroke-width="2.5"/>
+      <path d="M518 63l8 8-8 8m0 172 8 8-8 8" stroke="#78908e" stroke-width="2.5"/>
+      <path d="M424 165h102m-11-11 11 11-11 11" stroke="#d3fa91" stroke-width="4"/>
+      <circle cx="462" cy="165" r="6" fill="#d3fa91"/>
+    </g>
+    <g transform="translate(546 33)" fill="#ebf1eb" font-size="29">
+      <use href="#choice"/>
+      <use href="#choice" y="188"/>
+      <rect y="94" width="300" height="76" rx="19" fill="url(#selected)"/>
+      <rect x="14" y="108" width="48" height="48" rx="11" fill="#224031"/>
+      <g text-anchor="middle" font-weight="700" font-size="28">
+        <text x="38" y="48">J</text>
+        <text x="38" y="142" fill="#ddffa3">K</text>
+        <text x="38" y="236">L</text>
+      </g>
+      <text x="82" y="48">Draft</text>
+      <text x="82" y="142" fill="#1a3529">Research</text>
+      <text x="82" y="236">Outline</text>
+      <g fill="none" stroke="#b3c9c4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M252 24h15l8 8v20h-23z M267 24v9h8 M258 39h11m-11 6h7"/>
+        <g stroke="#2e573b">
+          <circle cx="264" cy="132" r="14"/>
+          <path d="M271 125l-4 10-10 4 4-10z"/>
+        </g>
+        <path d="M258 216h18m-18 10h13m-13 10h18 M250 216h1m-1 10h1m-1 10h1" stroke-width="3.5"/>
+      </g>
+    </g>
+  </g>
+</svg>
