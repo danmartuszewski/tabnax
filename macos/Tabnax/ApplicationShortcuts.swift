@@ -25,12 +25,14 @@ import TabnaxCore
         let identity = try identity(at: url)
         return .init(bundleID: identity.bundleID, name: identity.name, path: identity.path, letter: letter)
     }
-    static func includingClosedApps(_ source: CatalogueSnapshot, preferences: AppShortcutPreferences) -> CatalogueSnapshot {
-        guard preferences.enabled && preferences.launchClosedApps else { return source }
+    static func includingClosedApps(_ source: CatalogueSnapshot, preferences: AppShortcutPreferences,
+                                    showReservations: Bool = false) -> CatalogueSnapshot {
+        guard preferences.enabled && (preferences.launchClosedApps || showReservations) else { return source }
         var result = source
         for app in preferences.assignments where !source.apps.contains(where: { $0.bundleID == app.bundleID }) {
             result.apps.append(Target(id: app.targetID, app: app.name, title: app.name,
-                                      available: resolve(app) != nil, bundleID: app.bundleID, isRunning: false))
+                                      available: preferences.launchClosedApps && resolve(app) != nil,
+                                      bundleID: app.bundleID, isRunning: false))
         }
         return result
     }

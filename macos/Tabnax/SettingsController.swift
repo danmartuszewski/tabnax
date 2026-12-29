@@ -64,11 +64,12 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     private let loginService: LoginItemService
     @Published var browserStatus: [BrowserID: String] = [:]
     @Published var isFirstRun = false
-    /// Document fields whose change actually affects `refreshPreview()`'s target list
-    /// (which windows/tabs/apps are shown) — as opposed to purely cosmetic fields like
-    /// theme color or position, which never need to rerun the preview pipeline.
+    /// Changes to the target list or keyboard geometry require a new preview snapshot.
+    /// Theme color and position can reuse the existing snapshot.
     static let previewRelevantKeyPaths: Set<AnyKeyPath> = [
         \SettingsDocument.mode,
+        \SettingsDocument.keyMapIgnoresAppLetters,
+        \SettingsDocument.keyMapAlwaysShowsBothHands,
         \SettingsDocument.traversalOrder,
         \SettingsDocument.includeMinimized,
         \SettingsDocument.includeHidden,
@@ -107,13 +108,25 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     /// where `liveSession`/`candidate`/`raw` actually change — not on every SwiftUI render.
     @Published private(set) var changedLabelsCount = 0
     var changedLabels: Int { changedLabelsCount }
+    var keyMapWindowCount: (onKeyboard: Int, total: Int) {
+        let map = previewState.keyMap
+        let windows = previewState.snapshot.windows.filter(\.available)
+        let onKeyboard = windows.count { (map.positions[$0.id]?.row ?? .max) < map.keyboardRows }
+        return (onKeyboard, windows.count)
+    }
     private func updateChangedLabelsCount() {
         // The count is only shown for a draft; skip two full label mappings on every
         // catalogue update while Settings is open without one.
         guard dirty else { if changedLabelsCount != 0 { changedLabelsCount = 0 }; return }
         var old = liveSession, next = candidate
-        let before = old.map(ApplicationShortcuts.includingClosedApps(raw,preferences:old.selection.appShortcuts))
-        let after = next.map(ApplicationShortcuts.includingClosedApps(raw,preferences:next.selection.appShortcuts))
+        func mapped(_ session: inout LabelSession) -> CatalogueSnapshot {
+            var doc = preferences.document
+            doc.selection = session.selection
+            if doc.ignoresAppLetters { return session.mapForDisplay(raw, settings: doc) }
+            return session.map(ApplicationShortcuts.includingClosedApps(raw, preferences: doc.activeAppShortcuts))
+        }
+        let before = mapped(&old)
+        let after = mapped(&next)
         let entries = Dictionary((before.windows + before.tabs + before.apps).map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
         changedLabelsCount = (after.windows + after.tabs + after.apps).reduce(0) { count,t in
             let code = labelNamespace == .fold ? t.foldAddress : t.address
@@ -219,7 +232,7 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
         let oldSource = preferences.document.appearance.source
         if preferences.commit(d,coalescing:key) {
             if d.appearance.source != oldSource { colorToneDark = d.appearance.source == .dark || (d.appearance.source == .system && NSApp.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua) }
-            if preview { refreshPreview() }
+            if preview { refreshPreview(); updateChangedLabelsCount() }
         }
     }
     /// AppKit color wells may call their binding while SwiftUI updates them.
@@ -321,20 +334,20 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
     func refreshPreview(usingCandidate: Bool = false) {
         if !dirty && !usingCandidate { candidate = liveSession }
         var session = usingCandidate || dirty ? candidate : liveSession
-        let source = ApplicationShortcuts.includingClosedApps(sourceIsSample ? Self.samples() : raw,preferences:session.selection.appShortcuts).resolvingTabOwners()
+        var doc = preferences.document
+        doc.selection = session.selection
+        let shortcuts = doc.activeAppShortcuts
+        // The two sample browsers exist only to supply tabs. With tabs off,
+        // they would turn a ten-window sample into a twelve-key keyboard.
+        let sampleBrowsers = doc.mode != .keyMap || doc.browsers.enabled
+        let source = ApplicationShortcuts.includingClosedApps(sourceIsSample ? Self.samples(includeBrowsers: sampleBrowsers) : raw,
+            preferences: shortcuts, showReservations: doc.mode == .keyMap).resolvingTabOwners()
         var newIcons = icons
-        newIcons.merge(ApplicationShortcuts.icons(session.selection.appShortcuts.assignments,source:source)) { _,new in new }
-        var mapped = session.map(source)
-        let doc = preferences.document
-        mapped = doc.exclusions.applying(to: mapped)
-        mapped.windows = mapped.windows.filter { (doc.includeMinimized || !$0.minimized) && (doc.includeHidden || !$0.hidden) }
-        mapped.apps = mapped.apps.filter { doc.includeHidden || !$0.hidden || session.selection.appShortcuts.assignment(for:$0) != nil }
-        mapped.tabs = mapped.tabs.filter { doc.browsers.enabled && !$0.excluded }
-        if sourceIsSample {
-            mapped.tabs = mapped.tabs.filter { tab in
-                guard let browser = BrowserID.allCases.first(where:{$0.title == tab.app}),doc.browsers.includes(browser) else { return false }
-                return doc.browsers.range == .all || browser == .arc
-            }
+        newIcons.merge(ApplicationShortcuts.icons(shortcuts.assignments,source:source)) { _,new in new }
+        var mapped = session.mapForDisplay(source, settings: doc) { tab in
+            guard sourceIsSample else { return true }
+            guard let browser = BrowserID.allCases.first(where:{$0.title == tab.app}),doc.browsers.includes(browser) else { return false }
+            return doc.browsers.range == .all || browser == .arc
         }
         // Windows opening elsewhere republish the catalogue; the same list must not throw away
         // what the user has highlighted or typed in the preview.
@@ -435,13 +448,15 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
         for t in sample.apps + sample.tabs { if let bundle = bundles[t.app],let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) { icons[t.id.process] = IconCache.icon(forFile:url.path) } }
         return icons
     }
-    static func samples() -> CatalogueSnapshot {
+    static func samples(includeBrowsers: Bool = true) -> CatalogueSnapshot {
         let names = ["Xcode","Safari","Finder","Notes"]
         let processes = (1...4).map { UUID(uuidString:String(format:"00000000-0000-0000-0000-%012d",$0))! }
         let bundles = ["com.apple.dt.Xcode","com.apple.Safari","com.apple.finder","com.apple.Notes"]
         let apps = names.enumerated().map { i,name in Target(id:TargetID(process:processes[i]),app:name,title:name,bundleID:bundles[i]) }
         let titles = ["Tabnax · Settings","Tabnax · Keyboard guide","Assets","Ideas & notes","Review changes","Tabnax · Layout preview","Exports","Weekend walks","InputRouter.swift","Release checklist"]
         let windows = titles.enumerated().map { i,title in Target(id:TargetID(process:processes[i%4],window:UUID(uuidString:String(format:"10000000-0000-0000-0000-%012d",i+1))!),app:names[i%4],title:title,minimized:i==7,hidden:i==8) }
+        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
+        if !includeBrowsers { return .init(windows:windows,apps:apps,history:history) }
         let tabProcesses = (1...2).map { UUID(uuidString:String(format:"30000000-0000-0000-0000-%012d",$0))! }
         let browserApps = [BrowserID.arc, .zen].enumerated().map { i, browser in
             Target(id:TargetID(process:tabProcesses[i]),app:browser.title,title:browser.title,bundleID:browser.bundleID)
@@ -453,7 +468,6 @@ private func iconsEqual(_ lhs: [UUID:NSImage], _ rhs: [UUID:NSImage]) -> Bool {
             let group = i%2 == 0 ? "Arc · Work" : "Zen · Personal"
             return Target(id:id,app:browser,title:titles[i%titles.count],group:group,bundleID:browserApps[i%2].bundleID,owner:tabProcesses[i%2])
         }
-        var history = FocusHistory(); history.observe(windows[1].id); history.observe(windows[0].id)
         return .init(windows:windows,apps:apps + browserApps,tabs:tabs,history:history)
     }
 }
@@ -576,7 +590,7 @@ private struct SettingsView: View {
                         VStack(alignment:.leading,spacing:6) {
                             Text(model.pane.title).font(.system(size:21,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
                             help(model.pane.detail)
-                            Text(preferences.readOnly ? "Saved settings are preserved. Editing is unavailable." : model.pane == .letters || model.pane == .apps ? "Letters and App letters are saved together when you choose Apply letters." : "Changes save automatically.")
+                            Text(preferences.readOnly ? "Saved settings are preserved. Editing is unavailable." : model.pane == .apps && doc.mode == .keyMap ? "The Key map option saves automatically. Choose Apply letters to save app assignments." : model.pane == .letters || model.pane == .apps ? "Letters and App letters are saved together when you choose Apply letters." : "Changes save automatically.")
                                 .font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
                         }
                         Group { switch model.pane { case .general: general; case .letters: selectionPane; case .apps: appsPane; case .exclusions: exclusionsPane; case .position: position; case .appearance: appearance; case .browsers: browsers } }
@@ -811,7 +825,7 @@ private struct SettingsView: View {
                 TextField("Enter 6–26 letters",text:Binding(get:{model.draft.alphabet.uppercased()},set:{model.draft.alphabet = SelectionPreferences.normalize($0); model.draft.hand = .custom; model.stage()})).font(.system(size:16,weight:.medium,design:.monospaced)).tracking(1).textFieldStyle(.roundedBorder).accessibilityLabel("Letters in preferred order").accessibilityIdentifier("selection-alphabet")
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:28,maximum:34),spacing:4)],alignment:.leading,spacing:4) {
                     ForEach(Array(model.draft.alphabet.enumerated()),id:\.offset) { index,letter in
-                        let reservedBy = model.draft.appShortcuts.enabled ? model.draft.appShortcuts.assignments.first(where:{$0.letter == String(letter)}) : nil
+                        let reservedBy = model.draft.appShortcuts.enabled && !doc.ignoresAppLetters ? model.draft.appShortcuts.assignments.first(where:{$0.letter == String(letter)}) : nil
                         Button { letterIndex = index } label: {
                             ZStack(alignment:.topTrailing) {
                                 Text(String(letter).uppercased()).font(.system(size:12,weight:.medium,design:.monospaced)).frame(maxWidth:.infinity,minHeight:29)
@@ -828,7 +842,11 @@ private struct SettingsView: View {
                     }
                 }
                 if model.draft.appShortcuts.enabled && model.draft.appShortcuts.assignments.contains(where:{ model.draft.alphabet.contains($0.letter) }) {
-                    Label("Marked letters belong to apps. Change those assignments in Apps.",systemImage:"lock.fill").font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if doc.ignoresAppLetters {
+                        help(String(localized:"Key map can use every app letter in this set. Other layouts keep your assignments."))
+                    } else {
+                        Label("Marked letters belong to apps. Change those assignments in App letters.",systemImage:"lock.fill").font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
                 }
                 help(String(localized:"Use 6–26 different letters A–Z. Select a letter to move it with the arrows."))
                 HStack { Text(Array(model.draft.alphabet).indices.contains(letterIndex) ? String(localized:"\(String(Array(model.draft.alphabet)[letterIndex]).uppercased()) selected") : String(localized:"Choose a letter")).font(.system(size:11)).foregroundStyle(.secondary); Spacer()
@@ -864,7 +882,15 @@ private struct SettingsView: View {
             group(String(localized:"Launching")) {
                 Toggle("Launch assigned apps when they aren’t running",isOn:Binding(get:{model.draft.appShortcuts.launchClosedApps},set:{model.draft.appShortcuts.launchClosedApps = $0; model.stageApps()}))
                     .disabled(!model.draft.appShortcuts.enabled).accessibilityIdentifier("launch-closed-apps")
-                help(model.draft.appShortcuts.enabled ? String(localized:"Press the app’s letter in the switcher to open it after it quits. Closed apps stay hidden from the window list.") : String(localized:"Turn on fixed app letters above to enable launching. Your previous choice is kept while app letters are off."))
+                if !model.draft.appShortcuts.enabled {
+                    help(String(localized:"Turn on fixed app letters above to enable launching. Your previous choice is kept while app letters are off."))
+                } else if doc.ignoresAppLetters {
+                    help(String(localized:"Launching by app letter is available in your other layouts. Key map skips closed apps."))
+                } else if doc.mode == .keyMap {
+                    help(String(localized:"Closed apps keep a dimmed key. A launch arrow means you can press the letter or click the key to open the app."))
+                } else {
+                    help(String(localized:"Press the app’s letter in the switcher to open it after it quits. Closed apps stay hidden from the window list."))
+                }
             }
             help(String(localized:"To hide an app from the switcher, use Hidden."))
         }.disabled(preferences.readOnly)
@@ -873,7 +899,12 @@ private struct SettingsView: View {
         group(String(localized:"App letters")) {
             Toggle("Use fixed app letters",isOn:Binding(get:{model.draft.appShortcuts.enabled},set:{model.draft.appShortcuts.enabled = $0; model.stageApps()}))
                 .accessibilityIdentifier("app-shortcuts-enabled")
-            help(String(localized:"Give each app a familiar letter that stays the same across restarts. In Fold and Canopy, that letter opens the app’s windows and tabs."))
+            if doc.mode == .keyMap && !doc.ignoresAppLetters {
+                help(String(localized:"With one visible window, the app letter selects it directly. With several, the letter activates the app. Hover over the numbered key to see each window’s shortcut."))
+            } else {
+                help(String(localized:"Give each app a familiar letter that stays the same across restarts. In Fold and Canopy, that letter opens the app’s windows and tabs."))
+            }
+            if doc.mode == .keyMap { keyMapLetterOption }
             if !model.draft.appShortcuts.enabled {
                 Label(model.draft.appShortcuts.assignments.isEmpty ? "Turn on fixed app letters to add an application." : "App letters are off. Your saved assignments are kept.",systemImage:"info.circle")
                     .font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -925,7 +956,7 @@ private struct SettingsView: View {
                 .resizable().frame(width:32,height:32).accessibilityHidden(true)
             VStack(alignment:.leading,spacing:3) {
                 Text(app.name).font(.system(size:12,weight:.medium)).lineLimit(1).help(app.name)
-                Text(conflicts ? "Letter conflicts with your alphabet · choose another" : url == nil ? "App unavailable · remove and add again" : running ? "Running" : model.draft.appShortcuts.launchClosedApps ? "Launch with \(app.letter.uppercased())" : "Available when running")
+                Text(conflicts ? "Letter conflicts with your alphabet · choose another" : url == nil ? "App unavailable · remove and add again" : doc.ignoresAppLetters ? "Assigned in other layouts" : running ? "Running" : model.draft.appShortcuts.launchClosedApps ? "Launch with \(app.letter.uppercased())" : "Available when running")
                     .font(.system(size:11)).foregroundStyle(conflicts || url == nil ? Color.orange : Color.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Spacer(minLength:2)
@@ -987,6 +1018,52 @@ private struct SettingsView: View {
                 .accessibilityIdentifier("position-reset")
         }.disabled(preferences.readOnly)
     }
+    private var keyMapLetterOption: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Ignore app letters in Key map", isOn: binding(\.keyMapIgnoresAppLetters))
+                .accessibilityIdentifier("keymap-ignore-app-letters")
+                .disabled(preferences.readOnly)
+            let count = model.keyMapWindowCount
+            if count.total > 1 {
+                let summary = model.sourceIsSample
+                    ? String(localized:"\(count.onKeyboard) of \(count.total) sample windows on the keyboard")
+                    : String(localized:"\(count.onKeyboard) of \(count.total) windows on the keyboard")
+                Label(summary, systemImage: "keyboard")
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    .accessibilityIdentifier("keymap-windows-on-keyboard")
+            }
+            if doc.ignoresAppLetters {
+                help(String(localized:"Windows get your preferred keys first, then tabs and apps without windows. Other layouts keep your app letters."))
+            } else {
+                help(String(localized:"If windows appear below the keyboard, turn this on to free reserved keys. Other layouts keep your app letters."))
+            }
+        }
+    }
+    private var keyMapWidthOption: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            settingRow(String(localized:"Keyboard width")) {
+                Picker("Keyboard width", selection: binding(\.keyMapAlwaysShowsBothHands)) {
+                    if doc.ignoresAppLetters {
+                        Text("Expand when full").tag(false)
+                    } else {
+                        Text("Follow letter preset").tag(false)
+                    }
+                    Text("Always show both hands").tag(true)
+                }
+                .disabled(preferences.readOnly)
+                .accessibilityIdentifier("keymap-keyboard-width")
+            }
+            if model.draft.alphabet.count == 26 {
+                help(String(localized:"All 26 letters are selected, so both hands are already visible."))
+            } else if doc.keyMapAlwaysShowsBothHands {
+                help(String(localized:"Every key stays in the same place as windows open and close. Unused keys are dimmed."))
+            } else if doc.ignoresAppLetters {
+                help(String(localized:"Show your preferred keys first. Expand to both hands when those keys fill up."))
+            } else {
+                help(String(localized:"Show the keys selected in Letters. Shortcuts outside that set appear below the keyboard."))
+            }
+        }
+    }
     private var modePicker: some View {
         group(String(localized:"Switcher layout")) {
             HStack(spacing:6) {
@@ -1006,6 +1083,11 @@ private struct SettingsView: View {
                         help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first.") : String(localized:"Window order is in General."))
                     }
                 }
+            }
+            if doc.mode == .keyMap {
+                Divider()
+                keyMapLetterOption
+                keyMapWidthOption
             }
         }
     }
@@ -1163,7 +1245,8 @@ private struct SettingsView: View {
                     .font(.system(size:11)).foregroundStyle(.secondary).accessibilityIdentifier("preview-color-tone")
             }
             if model.pane == .position {
-                PositionPreview(placement:doc.placement(for:doc.mode),mode:doc.mode,appearance:doc.appearance,targets:model.previewState.targets,compact:height < 340)
+                PositionPreview(placement:doc.placement(for:doc.mode),mode:doc.mode,appearance:doc.appearance,
+                                state:model.previewState,compact:height < 340)
             } else {
                 NativePreview(model:model,width:width-24,height:height).frame(width:width-24,height:height)
                     .clipShape(RoundedRectangle(cornerRadius:9)).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.primary.opacity(0.18),lineWidth:0.5))

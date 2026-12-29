@@ -114,6 +114,7 @@ private final class Canvas: NSView {
     /// Unoccupied and neighboring keys are decoration, never buttons or accessibility stops.
     struct KeyGuide: Equatable {
         let frame: CGRect, letter: String, ink: NSColor, size: CGFloat
+        let isPrefix: Bool
     }
     var keyGuides: [KeyGuide] = [] { didSet { if keyGuides != oldValue { needsDisplay = true } } }
     var accessibilityContent: (() -> [Any])?
@@ -139,7 +140,7 @@ private final class Canvas: NSView {
             guide.ink.withAlphaComponent(0.035).setFill(); path.fill()
             guide.ink.withAlphaComponent(0.10).setStroke(); path.stroke()
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: keyCapFont(size: guide.size), .foregroundColor: guide.ink.withAlphaComponent(0.26)]
+                .font: keyCapFont(size: guide.size), .foregroundColor: guide.ink.withAlphaComponent(guide.isPrefix ? 0.85 : 0.26)]
             let letter = guide.letter as NSString
             let inset = min(guide.size * 0.8, (rect.width-letter.size(withAttributes: attributes).width)/2)
             letter.draw(at: CGPoint(x: rect.maxX-inset-letter.size(withAttributes: attributes).width, y: rect.minY+guide.size*0.65),
@@ -594,6 +595,7 @@ struct SwitcherDisplay: Equatable {
     private var frameMatchIDs = Set<TargetID>()
     private var frameMinimizedOwners = Set<UUID>()
     private var frameHighlight: NavigationAction?
+    private var relatedKeys = Set<TargetID>()
     /// Shared stand-in for apps without an icon, so a frame never reassigns a fresh image.
     private static let placeholderIcon = NSImage(systemSymbolName: "app", accessibilityDescription: nil)
     /// Also derived once per present(): these SelectionState properties re-filter and re-sort
@@ -1069,6 +1071,7 @@ struct SwitcherDisplay: Equatable {
         }
         frameMatches = state.displayMatches; frameMatchIDs = Set(frameMatches.map(\.id)); frameHighlight = state.highlightedAction
         frameDisplayTargets = state.displayTargets
+        relatedKeys = relatedWindowKeys()
         frameMinimizedOwners = Set(state.snapshot.windows.filter { $0.minimized && $0.available && $0.isRunning }.map(\.groupOwner))
         let appearance = settings.appearance.source
         let nativeAppearance: NSAppearance? = appearance == .system ? nil : NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
@@ -1112,7 +1115,8 @@ struct SwitcherDisplay: Equatable {
         if search.placeholderString != searchLabel { search.placeholderString = searchLabel }
         if search.accessibilityLabel() != searchLabel { search.setAccessibilityLabel(searchLabel) }
         // Search filters inside the mode's own layout, so the panel keeps that mode's size too.
-        var geometry = SwitcherGeometry.size(mode:mode,count:frameDisplayTargets.count,rowStride:rowStride)
+        var geometry = SwitcherGeometry.size(mode:mode,count:frameDisplayTargets.count,rowStride:rowStride,
+                                             keyMap:mode == .keyMap ? state.keyMap : nil)
         if mode != .shore && mode != .keyMap { geometry.height = max(180, geometry.height-100) }
         if mode == .shore {
             // Size the narrow index to its actual chrome. Keep its full-session row
@@ -1134,8 +1138,8 @@ struct SwitcherDisplay: Equatable {
             geometry.width = max(SwitcherGeometry.size(mode:.fold,count:0).width, natural)
         }
         if mode == .keyMap {
-            // Widen for two hands without moving any keys as the window count changes.
-            geometry.width = max(geometry.width, state.keyMap.span * 124 + 52) + (settings.appearance.scale.factor-1)*200
+            // The opening snapshot fixes the hand span through filtering and live updates.
+            geometry.width += (settings.appearance.scale.factor-1)*200
             geometry.height = 52 + 46 + captionHeight + CGFloat(max(1, state.keyMap.keyboardRows)) * (tileHeight + 10)
         }
         if mode == .reel {
@@ -1161,6 +1165,9 @@ struct SwitcherDisplay: Equatable {
         hint.font = .systemFont(ofSize: 12, weight: .semibold)
         hint.textColor = mapHint ? secondaryText : NSColor(tokens.selection)
         hint.stringValue = mapHint ? String(localized: "Press a letter to switch") : typingAddress ? String(localized: "\(state.prefix.uppercased()) · Next letter") : ""
+        if mapHint, !embedded, let prefix = state.keyMap.overflowPrefix {
+            hint.stringValue = String(localized: "Press a letter to switch · \(prefix.uppercased()) starts the shortcuts below the keyboard")
+        }
         backButton.isHidden = !typingAddress
         backButton.frame = CGRect(x: 14, y: 12, width: 28, height: 28)
         search.isHidden = !searchMode
@@ -1429,6 +1436,15 @@ struct SwitcherDisplay: Equatable {
             return [name, TargetRow.stateText(target)].filter { !$0.isEmpty }.joined(separator: " · ")
         } ?? ""
     }
+    /// Keep a single selection. Outline the other destinations owned by a
+    /// highlighted app so its windows can be picked directly from the keyboard.
+    private func relatedWindowKeys() -> Set<TargetID> {
+        guard lastState.mode == .keyMap, case .target(let id) = frameHighlight, id.window == nil,
+              frameMatches.contains(where: { $0.id == id && $0.keyMapWindowCount != nil }) else { return [] }
+        return Set(frameMatches.compactMap {
+            $0.groupOwner == id.process && $0.id.window != nil && $0.available ? $0.id : nil
+        })
+    }
     private func moveHighlight(to highlight: NavigationAction?) {
         func select(_ action: NavigationAction?, _ selected: Bool) {
             guard case .target(let id) = action else { return }
@@ -1439,6 +1455,11 @@ struct SwitcherDisplay: Equatable {
         select(frameHighlight, false)
         frameHighlight = highlight
         select(highlight, true)
+        if lastState.mode == .keyMap {
+            let related = relatedWindowKeys()
+            for id in relatedKeys.symmetricDifference(related) { rows[id]?.setRelated(related.contains(id)) }
+            relatedKeys = related
+        }
         if lastState.mode == .reel || lastState.mode == .keyMap { updateCaption() }
         let viewport = scroll.contentView.bounds
         layingOutBody = true
@@ -1506,7 +1527,8 @@ struct SwitcherDisplay: Equatable {
         row.bind(target, image: icons[target.id.process], matches: frameMatchIDs.contains(target.id),
                  selected: frameHighlight == .target(target.id), tokens: tokens, addressOverride: addressOverride,
                  typed: typed, current: target.id == state.focusHistory.current, outline: outline, radius: radius,
-                 containsMinimizedWindows: target.id.window == nil && frameMinimizedOwners.contains(target.groupOwner))
+                 containsMinimizedWindows: target.id.window == nil && frameMinimizedOwners.contains(target.groupOwner),
+                 related: relatedKeys.contains(target.id))
         return row
     }
     private func placeRow(_ target: Target, frame: CGRect, state: SelectionState, icons: [UUID:NSImage],
@@ -1545,7 +1567,7 @@ struct SwitcherDisplay: Equatable {
             virtualElements[item.target.id] = element
             element.setAccessibilityParent(body); element.setAccessibilityRole(.button)
             element.setAccessibilityIdentifier("target-" + item.target.address)
-            let status = !item.target.available ? "Unavailable" : item.target.minimized ? "Minimized" : item.target.hidden ? "Hidden app" : item.target.elsewhere ? "Elsewhere" : ""
+            let status = TargetRow.stateText(item.target)
             element.setAccessibilityLabel([item.target.address.uppercased(), item.target.app, item.target.title, status].filter { !$0.isEmpty }.joined(separator: ", "))
             element.setAccessibilityEnabled(item.target.available && (lastState.mode != .keyMap || frameMatchIDs.contains(item.target.id)))
             element.setAccessibilityValue(frameHighlight == .target(item.target.id) ? "Selected" : "")
@@ -1620,7 +1642,10 @@ struct SwitcherDisplay: Equatable {
         body.keyGuides = map.emptyKeys.compactMap { key in
             let rect = frame(key.position)
             guard rect.intersection(CGRect(x: 0, y: 0, width: width, height: keyHeight)).width >= rect.width/4 else { return nil }
-            return Canvas.KeyGuide(frame: rect, letter: key.letter.uppercased(), ink: NSColor(tokens.text), size: (embedded ? 12 : 19)*scale)
+            let prefix = key.letter == map.overflowPrefix
+            let label = key.letter.uppercased() + (prefix ? "…" : "")
+            let size = min((embedded ? 12 : 19)*scale, rect.width / CGFloat(label.count))
+            return Canvas.KeyGuide(frame: rect, letter: label, ink: NSColor(tokens.text), size: size, isPrefix: prefix)
         }
         // Subview order drives VoiceOver and wheel movement. Match ranked keyboard
         // traversal even though the frames themselves remain in keyboard order.
@@ -1995,6 +2020,7 @@ private final class TargetRow: SessionButton {
     // A corner badge on the icon, not just detail text, so "will launch" reads at a
     // glance instead of requiring the secondary label to be read.
     private let launchBadge = NSImageView()
+    private var countBadge: NSTextField?
     private let minimizedBadge = MinimizedBadge()
     /// Marks the window that had focus when the switcher opened.
     private let currentDot = NSView()
@@ -2011,6 +2037,7 @@ private final class TargetRow: SessionButton {
         var image: ObjectIdentifier?
         var matches: Bool
         var selected: Bool
+        var related: Bool
         var tokens: ThemeTokens
         var addressOverride: String?
         var typed: Int
@@ -2115,6 +2142,14 @@ private final class TargetRow: SessionButton {
         }
         let badgeSize: CGFloat = 14
         launchBadge.frame = CGRect(x: icon.frame.maxX-badgeSize+2, y: icon.frame.minY-4, width: badgeSize, height: badgeSize)
+        if let badge = countBadge, !badge.isHidden {
+            let height = ceil(badge.intrinsicContentSize.height) + 2
+            let width = min(w-2, max(height, ceil(badge.intrinsicContentSize.width) + 4))
+            let right = narrowKey ? w-1 : min(address.frame.minX-2, icon.frame.maxX+width/2)
+            let top = narrowKey ? icon.frame.maxY : min(h-2, icon.frame.maxY+4)
+            badge.frame = CGRect(x: max(1, right-width), y: max(1, top-height), width: width, height: height)
+            badge.layer?.cornerRadius = height/2
+        }
         // Long addresses can hide tile artwork. Keep its state marker in the free
         // leading corner rather than hiding the only visual minimized cue with it.
         let minimizedSize: CGFloat = poster && !compact ? 20 : compact ? 12 : 14
@@ -2136,10 +2171,19 @@ private final class TargetRow: SessionButton {
              matches: binding?.matches ?? true, selected: binding?.selected ?? false, tokens: tokens,
              addressOverride: binding?.addressOverride, typed: binding?.typed ?? 0,
              current: binding?.current ?? false, outline: binding?.outline, radius: binding?.radius ?? 7,
-             containsMinimizedWindows: binding?.containsMinimizedWindows ?? false)
+             containsMinimizedWindows: binding?.containsMinimizedWindows ?? false,
+             related: binding?.related ?? false)
     }
     static func stateText(_ target: Target) -> String {
-        !target.available ? String(localized: "Unavailable") : !target.isRunning ? String(localized: "Launch") : target.minimized ? String(localized: "Minimized") : target.hidden ? String(localized: "Hidden app") : target.elsewhere ? String(localized: "Elsewhere") : ""
+        if !target.available { return String(localized: "Unavailable") }
+        if !target.isRunning { return String(localized: "Launch") }
+        if let count = target.keyMapWindowCount, count > 1 { return String(localized: "\(count) windows") }
+        return target.minimized ? String(localized: "Minimized") : target.hidden ? String(localized: "Hidden app") : target.elsewhere ? String(localized: "Elsewhere") : ""
+    }
+    func setRelated(_ related: Bool) {
+        guard binding?.related != related else { return }
+        binding?.related = related
+        applySelection()
     }
     func setRowSelected(_ selected: Bool) {
         guard binding?.selected != selected else { return }
@@ -2154,6 +2198,8 @@ private final class TargetRow: SessionButton {
             let card = tokens.surface.mixed(with: tokens.text, amount: 0.065)
             let ink = selected ? tokens.selection.readableText : tokens.text
             layer?.backgroundColor = NSColor(selected ? tokens.selection : card).cgColor
+            countBadge?.layer?.backgroundColor = NSColor(selected ? ink : tokens.selection).cgColor
+            countBadge?.textColor = NSColor(selected ? tokens.selection : tokens.selection.readableText)
             heading.textColor = NSColor(ink)
             detail.textColor = NSColor(selected || strong || tokens.secondary.contrast(card) < 4.5 ? ink : tokens.secondary)
             currentDot.layer?.backgroundColor = NSColor(selected ? ink : tokens.selection).cgColor
@@ -2167,15 +2213,15 @@ private final class TargetRow: SessionButton {
         } else {
             layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)) : themeRowFill(tokens, card: outline != nil)).cgColor
         }
-        layer?.borderWidth = strong ? 2 : selected || outline != nil ? 1 : 0
-        layer?.borderColor = (selected ? NSColor(tokens.selection) : outline ?? NSColor.separatorColor).cgColor
+        layer?.borderWidth = strong || binding.related ? 2 : selected || outline != nil ? 1 : 0
+        layer?.borderColor = (selected || binding.related ? NSColor(tokens.selection) : outline ?? NSColor.separatorColor).cgColor
         if selected != boundSelected { setAccessibilityValue(selected ? "Selected" : ""); boundSelected = selected }
     }
     func bind(_ target: Target, image: NSImage?, matches: Bool, selected: Bool, tokens: ThemeTokens, addressOverride: String? = nil,
               typed: Int = 0, current: Bool = false, outline: NSColor? = nil, radius: CGFloat = 7,
-              containsMinimizedWindows: Bool = false) {
+              containsMinimizedWindows: Bool = false, related: Bool = false) {
         let next = Binding(target: target, image: image.map(ObjectIdentifier.init), matches: matches,
-                           selected: selected, tokens: tokens, addressOverride: addressOverride,
+                           selected: selected, related: related, tokens: tokens, addressOverride: addressOverride,
                            typed: typed, current: current, outline: outline, radius: radius,
                            style: style, compact: compact, grouped: grouped, poster: poster, keyMap: keyMap, tile: tile,
                            contrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
@@ -2238,9 +2284,21 @@ private final class TargetRow: SessionButton {
         launchBadge.isHidden = !target.available || target.isRunning
         launchBadge.contentTintColor = NSColor(tokens.surface)
         launchBadge.layer?.backgroundColor = NSColor(tokens.selection).cgColor
+        if let count = target.keyMapWindowCount, count > 1 {
+            if countBadge == nil {
+                let badge = NSTextField(labelWithString: "")
+                badge.alignment = .center; badge.wantsLayer = true; badge.layer?.masksToBounds = true
+                badge.setAccessibilityElement(false)
+                addSubview(badge); countBadge = badge
+            }
+            countBadge?.stringValue = String(count)
+            countBadge?.font = .monospacedDigitSystemFont(ofSize: compact ? 9 : 11, weight: .bold)
+            countBadge?.isHidden = false
+        } else { countBadge?.isHidden = true }
         minimizedBadge.isHidden = !target.available || !target.isRunning || !(target.minimized || containsMinimizedWindows)
         minimizedBadge.apply(tokens, strong: strong)
         alphaValue = matches && !((poster || keyMap) && !target.available) ? 1 : keyMap ? 0.28 : 0.4
+        if keyMap && matches && !target.isRunning { alphaValue = target.available ? 0.68 : 0.4 }
         isEnabled = target.available && (!keyMap || matches)
         layer?.cornerRadius = radius
         applySelection()

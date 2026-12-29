@@ -7,15 +7,18 @@ public enum SwitcherGeometry {
     public static let reelTile = CGSize(width: 116, height: 148), reelGap: CGFloat = 8, reelMaxColumns = 12
     /// Never narrower than four tiles, so the panel's controls and title always have room.
     public static func reelColumns(count: Int) -> Int { min(reelMaxColumns, max(4, count)) }
-    public static func size(mode: DisplayMode, count: Int, rowStride: CGFloat = 60) -> CGSize {
-        if mode == .keyMap { return CGSize(width: 868, height: 494) }
+    public static func size(mode: DisplayMode, count: Int, rowStride: CGFloat = 60, keyMap: KeyMapLayout? = nil) -> CGSize {
+        if mode == .keyMap {
+            let rows = max(1, keyMap?.keyboardRows ?? 3)
+            return CGSize(width: max(868, (keyMap?.span ?? 5) * 124 + 52), height: 128 + CGFloat(rows) * 122)
+        }
         let width: CGFloat = [.shore:410,.beacons:750,.canopy:1080,.fold:820,.reel:CGFloat(reelColumns(count: count))*(reelTile.width+reelGap)+80][mode]!
         let height: CGFloat = [.shore:CGFloat(min(12,max(1,count)))*rowStride+196,.beacons:336,.canopy:616,.fold:636,.reel:CGFloat((max(1,count)+reelMaxColumns-1)/reelMaxColumns)*(reelTile.height+reelGap)+98][mode]!
         return CGSize(width:width,height:height)
     }
-    public static func previewFrame(placement: Placement, mode: DisplayMode, count: Int, screen: CGRect, visible: CGRect, canvas: CGSize) -> CGRect {
+    public static func previewFrame(placement: Placement, mode: DisplayMode, count: Int, screen: CGRect, visible: CGRect, canvas: CGSize, keyMap: KeyMapLayout? = nil) -> CGRect {
         guard screen.width > 0, screen.height > 0, canvas.width > 0, canvas.height > 0 else { return .zero }
-        let actual = placement.frame(size:size(mode:mode,count:count),visible:visible)
+        let actual = placement.frame(size:size(mode:mode,count:count,keyMap:keyMap),visible:visible)
         let scale = min(canvas.width/screen.width,canvas.height/screen.height)
         return CGRect(x:(canvas.width-screen.width*scale)/2+(actual.minX-screen.minX)*scale,
                       y:(canvas.height-screen.height*scale)/2+(screen.maxY-actual.maxY)*scale,

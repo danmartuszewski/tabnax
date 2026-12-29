@@ -99,7 +99,9 @@ public extension SelectionState {
             let owners = Set(matches.lazy.filter(\.available).map(\.groupOwner))
             return foldFamilies.filter { app in app.isRunning && owners.contains(app.id.process) }.map { .init(.branch($0.foldAddress)) }
         }
-        return displayMatches.filter(\.available).map { .init(.target($0.id)) }
+        // Launching a closed app always takes an explicit letter or click. Cycling
+        // and releasing the activation modifiers must only switch to running apps.
+        return displayMatches.filter { $0.available && $0.isRunning }.map { .init(.target($0.id)) }
     }
     /// Keeps each app's targets together: groups in first-seen order, or by `rank` when given.
     internal static func groupedByOwner(_ targets: [Target], rank: [UUID: Int]? = nil) -> [Target] {

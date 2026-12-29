@@ -136,7 +136,7 @@ private func sourceWithWindows(_ apps: [Target]) -> CatalogueSnapshot {
     #expect(Set(mapped.apps.map(\.foldAddress)).count == mapped.apps.count)
     for mode in DisplayMode.allCases {
         var state = SelectionState(); state.configure(mode: mode); state.update(mapped); state.open()
-        let target = mode == .fold || mode == .canopy ? source.windows[2].id : fixed[0].id
+        let target = mode == .fold || mode == .canopy || mode == .keyMap ? source.windows[2].id : fixed[0].id
         #expect(state.handle(.letter("g")) == .selected(target))
     }
 }
@@ -252,7 +252,8 @@ private func sourceWithWindows(_ apps: [Target]) -> CatalogueSnapshot {
     for mode in DisplayMode.allCases {
         var state = SelectionState(); state.configure(mode:mode); state.update(snapshot); state.open()
         #expect(state.targets.contains { $0.id == closed.id })
-        #expect(state.navigationItems.isEmpty) // Invisible launchers do not take a cycling stop.
+        #expect(state.displayTargets.map(\.id) == (mode == .keyMap ? [closed.id] : []))
+        #expect(state.navigationItems.isEmpty) // Launchers do not take a cycling stop.
         #expect(state.handle(.letter("e")) == .selected(closed.id))
         state.open()
         #expect(state.commitHighlight() == .none)
@@ -263,6 +264,85 @@ private func sourceWithWindows(_ apps: [Target]) -> CatalogueSnapshot {
         #expect(state.displayMatches.isEmpty && state.navigationItems.isEmpty)
         #expect(state.handle(.enter) == .none)
     }
+}
+
+@Test func keyMapUsesTheVisibleWindowOrTheAssignedAppAndItsIndividualWindows() throws {
+    let fixed = shortcut("Browser", "j"), app = appTarget(fixed)
+    var selection = SelectionPreferences()
+    selection.appShortcuts.enabled = true; selection.appShortcuts.assignments = [fixed]
+    var session = LabelSession(selection: selection)
+    var source = sourceWithWindows([app])
+    let first = source.windows[0]
+    let other = Target(id: .init(process: app.id.process, window: UUID()), app: app.app, title: "Work", minimized: true)
+    let tab = Target(id: .init(process: UUID(), window: UUID()), app: app.app, title: "Inbox", owner: app.id.process)
+    source.windows.append(other); source.tabs.append(tab)
+    let original = session.map(source)
+    try session.pin(first.id, code: "jk")
+    let mapped = session.map(source)
+    var state = SelectionState(); state.configure(mode: .keyMap)
+    state.update(mapped); state.open()
+    #expect(state.displayTargets.count == 4)
+    #expect(state.displayTargets.first { $0.id == app.id }?.keyMapWindowCount == 2)
+    #expect(state.targets.first { $0.id == first.id }?.address == original.windows[0].address)
+    #expect(state.handle(.letter("j")) == .selected(app.id))
+    for item in state.displayTargets where item.id != app.id {
+        state.open()
+        #expect(state.handle(.letter(item.address)) == .selected(item.id))
+    }
+
+    var visible = mapped; visible.windows.removeLast()
+    // Removing a private title should never reassign the app key under the user's fingers.
+    visible.suppressedIDs = [other.id]
+    state.open(); state.update(mapped.reconcilingLive(visible))
+    #expect(!state.displayTargets.contains { $0.id == other.id })
+    #expect(state.handle(.letter("j")) == .selected(app.id))
+    state.update(visible); state.open()
+    #expect(state.displayTargets.count == 2)
+    #expect(state.displayTargets.first { $0.id == tab.id }?.address == mapped.tabs[0].address)
+    #expect(state.handle(.letter("j")) == .selected(first.id))
+    state.open(); _ = state.handle(.beginSearch); _ = state.handle(.query("Document"))
+    #expect(state.displayMatches.map(\.address) == ["j"])
+    #expect(state.handle(.enter) == .selected(first.id))
+    // A second window appearing during the session gets its own key on reopening.
+    state.open(); state.update(visible.reconcilingLive(mapped))
+    #expect(state.handle(.letter("j")) == .selected(first.id))
+    state.update(mapped); state.open()
+    #expect(state.handle(.letter("j")) == .selected(app.id))
+    state.update(visible)
+    state.configure(mode: .shore); state.open()
+    #expect(state.displayTargets.first { $0.id == first.id }?.address == "jk")
+    #expect(state.handle(.letter("j")) == .selected(app.id))
+}
+
+@Test func keyMapReusesSingleWindowKeysWithoutMovingOtherSingleLettersOrRetargetingOpenKeys() throws {
+    let fixed = shortcut("Editor", "j")
+    var selection = SelectionPreferences()
+    selection.appShortcuts.enabled = true; selection.appShortcuts.assignments = [fixed]
+    var session = LabelSession(selection: selection)
+    var source = sourceWithWindows([appTarget(fixed)])
+    for n in 1..<selection.alphabet.count {
+        source.windows.append(Target(id: .init(process: UUID(), window: UUID()), app: "Other", title: "File \(n)"))
+    }
+    let mapped = session.map(source)
+    let overflow = try #require(mapped.windows.last)
+    #expect(overflow.address.count > 1)
+    let freed = mapped.windows[0].address
+    var state = SelectionState(); state.configure(mode: .keyMap); state.update(mapped); state.open()
+    #expect(state.keyMap.overflowRows == 0)
+    #expect(state.displayTargets.first { $0.address == freed }?.id == overflow.id)
+    for item in mapped.windows.dropFirst().dropLast() {
+        #expect(state.displayTargets.first { $0.id == item.id }?.address == item.address)
+    }
+    source.windows.removeLast()
+    let replacement = Target(id: .init(process: UUID(), window: UUID()), app: "New", title: "Replacement")
+    source.windows.append(replacement)
+    let changed = session.map(source)
+    state.update(mapped.reconcilingLive(changed))
+    #expect(state.handle(.letter(freed)) == .none)
+    #expect(state.displayTargets.first { $0.address == freed }?.id == overflow.id)
+    state.cancel(); state.update(changed); state.open()
+    #expect(state.handle(.letter(freed)) == .selected(replacement.id))
+    #expect(session.map(source).windows.first?.address == freed)
 }
 
 @Test func browserOwnersResolveConsistentlyWithMultipleAppInstances() {

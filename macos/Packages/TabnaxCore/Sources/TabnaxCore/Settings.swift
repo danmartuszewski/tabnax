@@ -238,6 +238,13 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
 public struct SettingsDocument: Codable, Equatable, Sendable {
     public var schemaVersion = 1
     public var mode: DisplayMode = .shore
+    /// Key map preferences are independent of the saved letter order and app assignments.
+    public var keyMapIgnoresAppLetters = false
+    public var keyMapAlwaysShowsBothHands = false
+    public var ignoresAppLetters: Bool { mode == .keyMap && keyMapIgnoresAppLetters }
+    public var activeAppShortcuts: AppShortcutPreferences {
+        ignoresAppLetters ? AppShortcutPreferences() : selection.appShortcuts
+    }
     public var selection = SelectionPreferences()
     public var activation = ActivationPreferences()
     public var searchActivation = SearchActivationPreferences()
@@ -261,6 +268,7 @@ public struct SettingsDocument: Codable, Equatable, Sendable {
     public var launchAtLogin = false
     public init() {}
     private enum CodingKeys: String, CodingKey {
+        case keyMapIgnoresAppLetters, keyMapAlwaysShowsBothHands
         case schemaVersion, mode, selection, activation, mouse, includeMinimized, includeHidden, appearance, positions, browsers, launchAtLogin, display, moveCursorToSelectedWindow, windowActionsEnabled, rememberSearchChoices, exclusions, traversalOrder, searchActivation, allDisplays
     }
     public init(from decoder: Decoder) throws {
@@ -273,6 +281,8 @@ public struct SettingsDocument: Codable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .mode, in: values, debugDescription: "Unknown layout \(savedMode)")
         }
         mode = known
+        keyMapIgnoresAppLetters = (try? values.decodeIfPresent(Bool.self, forKey: .keyMapIgnoresAppLetters)) ?? false
+        keyMapAlwaysShowsBothHands = (try? values.decodeIfPresent(Bool.self, forKey: .keyMapAlwaysShowsBothHands)) ?? false
         selection = try values.decode(SelectionPreferences.self, forKey: .selection)
         activation = try values.decode(ActivationPreferences.self, forKey: .activation)
         searchActivation = (try? values.decodeIfPresent(SearchActivationPreferences.self, forKey: .searchActivation)) ?? .init()

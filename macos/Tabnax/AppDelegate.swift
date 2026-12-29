@@ -54,6 +54,18 @@ import UniformTypeIdentifiers
     private var health = String(localized:"Accessibility is required to control other apps' windows.")
     private var demoState = SelectionState()
     private var demo = false
+    private var keyMapDemoMessage: String?
+    private var toggleDemoWindows: (() -> Void)?
+    private static func sampleAppLetters() -> AppShortcutPreferences {
+        var shortcuts = AppShortcutPreferences()
+        shortcuts.enabled = true; shortcuts.launchClosedApps = true
+        shortcuts.assignments = [
+            .init(bundleID: "com.apple.Safari", name: "Safari", path: "/Applications/Safari.app", letter: "j"),
+            .init(bundleID: "com.apple.Notes", name: "Notes", path: "/System/Applications/Notes.app", letter: "k"),
+            .init(bundleID: "com.apple.mail", name: "Mail", path: "/System/Applications/Mail.app", letter: "l")
+        ]
+        return shortcuts
+    }
     #if DEBUG
     private var shortcutFixtureWindow: NSWindow?
     private var shortcutFixtureMonitor: Any?
@@ -190,6 +202,12 @@ import UniformTypeIdentifiers
                     AppAssignment(bundleID:"com.apple.TextEdit",name:"TextEdit",path:"/System/Applications/TextEdit.app",letter:"t"),
                     AppAssignment(bundleID:"com.apple.calculator",name:"Calculator",path:"/System/Applications/Calculator.app",letter:"c")
                 ]
+            }
+            if document.mode == .keyMap && args.contains("--preview-app-letters") {
+                document.selection.appShortcuts = Self.sampleAppLetters()
+                document.keyMapIgnoresAppLetters = args.contains("--ignore-app-letters")
+                document.keyMapAlwaysShowsBothHands = args.contains("--always-show-both-hands")
+                document.browsers.enabled = args.contains("--preview-tabs")
             }
             _ = preferences.commit(document)
         }
@@ -328,6 +346,9 @@ import UniformTypeIdentifiers
         }
         presenter.onKey = { [weak self] key, session in
             guard let self else { return }
+            if demo, key == .backspace, demoState.query == nil, demoState.prefix.isEmpty, let toggleDemoWindows {
+                toggleDemoWindows(); return
+            }
             if demo { demoEffect(demoState.handle(key)) } else { input.key(key,session:session) }
         }
         presenter.onAction = { [weak self] action, session in
@@ -648,29 +669,27 @@ import UniformTypeIdentifiers
     }
     private func publishCatalogue() {
         let d = preferences.document
-        var source = ApplicationShortcuts.includingClosedApps(rawSnapshot,preferences:d.selection.appShortcuts)
+        let shortcuts = d.activeAppShortcuts
+        var source = ApplicationShortcuts.includingClosedApps(rawSnapshot, preferences: shortcuts, showReservations: d.mode == .keyMap)
         // A tab's own id is per-connection, not the browser's process, so resolve its
         // real owning app by bundleID before mapping — this is what lets Fold/Canopy
         // nest it under the right app container.
         // Two processes can briefly share a bundle ID (e.g. mid-relaunch, or an app that
         // allows multiple instances), so tolerate duplicates instead of crashing.
         source = source.resolvingTabOwners()
-        mappedSnapshot = d.exclusions.applying(to: labelSession.map(source))
+        mappedSnapshot = labelSession.mapForDisplay(source, settings: d)
         focus.update(rawRegistry.filter { !mappedSnapshot.suppressedIDs.contains($0.key) })
         // Assigning invalidates the merged icon cache, so only do it for a real change;
         // IconCache hands back the same NSImage instances, which keeps this comparison cheap.
-        let icons = ApplicationShortcuts.icons(d.selection.appShortcuts.assignments,source:source)
+        let icons = ApplicationShortcuts.icons(shortcuts.assignments,source:source)
         if icons != shortcutIcons { shortcutIcons = icons }
         var launches: [TargetID: AppAssignment] = [:]
-        if d.selection.appShortcuts.enabled && d.selection.appShortcuts.launchClosedApps {
+        if shortcuts.enabled && shortcuts.launchClosedApps {
             for target in mappedSnapshot.apps where !target.isRunning {
-                if let app = d.selection.appShortcuts.assignment(for:target) { launches[target.id] = app }
+                if let app = shortcuts.assignment(for:target) { launches[target.id] = app }
             }
         }
         launcher.update(launches)
-        mappedSnapshot.windows = mappedSnapshot.windows.filter { (d.includeMinimized || !$0.minimized) && (d.includeHidden || !$0.hidden) }
-        mappedSnapshot.apps = mappedSnapshot.apps.filter { d.includeHidden || !$0.hidden || d.selection.appShortcuts.assignment(for:$0) != nil }
-        mappedSnapshot.tabs = mappedSnapshot.tabs.filter { d.browsers.enabled && !$0.excluded }
         browserIDs.withValue { $0 = Set(mappedSnapshot.tabs.map(\.id)) }
         input.update(mappedSnapshot)
         presenter.prepare(mappedSnapshot, icons: presentationIcons)
@@ -724,7 +743,7 @@ import UniformTypeIdentifiers
             if appCodes[token] == nil {
                 let appCode = try! heads.address(for: appID)
                 appCodes[token] = appCode
-                apps.append(Target(id: appID, app: spec.0, title: spec.0, foldAddress: appCode))
+                apps.append(Target(id: appID, app: spec.0, title: spec.0, foldAddress: appCode, bundleID: bundleIDs[spec.0] ?? ""))
             }
             let id = TargetID(process: token, window: UUID())
             if children[token] == nil { children[token] = try! AddressBook() }
@@ -746,12 +765,54 @@ import UniformTypeIdentifiers
            let requested = TraversalOrder(rawValue: args[i+1]) { order = requested }
         #endif
         demoState.configure(ordering: order)
-        demoState.update(.init(windows: targets, apps: apps, allocated: book.allocated.union(heads.allocated), history: history)); demoState.open()
+        var snapshot = CatalogueSnapshot(windows: targets, apps: apps, allocated: book.allocated.union(heads.allocated), history: history)
+        let showAssignments = mode == .keyMap && args.contains("--preview-app-letters")
+        if showAssignments {
+            var doc = SettingsDocument()
+            doc.mode = .keyMap; doc.selection.appShortcuts = Self.sampleAppLetters()
+            doc.keyMapIgnoresAppLetters = args.contains("--ignore-app-letters") || preferences.document.keyMapIgnoresAppLetters
+            doc.keyMapAlwaysShowsBothHands = args.contains("--always-show-both-hands") || preferences.document.keyMapAlwaysShowsBothHands
+            snapshot = ApplicationShortcuts.includingClosedApps(snapshot, preferences: doc.activeAppShortcuts, showReservations: true)
+            demoIcons.merge(ApplicationShortcuts.icons(doc.activeAppShortcuts.assignments, source: snapshot)) { icon, _ in icon }
+            var session = LabelSession(selection: doc.selection)
+            let sample = snapshot
+            snapshot = session.mapForDisplay(sample, settings: doc)
+            if !presenter.previewOnly {
+                statusItem.isVisible = false
+                keyMapDemoMessage = doc.ignoresAppLetters
+                    ? "Preview · App letters are off in Key map. Try any window key. Press Esc to close."
+                    : "Preview · Try J for Safari, K for Notes or L for Mail. Press Esc to close."
+                if doc.ignoresAppLetters && targets.count > hand.count {
+                    // Reuse the same IDs and label session to demonstrate a real
+                    // change in window count without touching any desktop windows.
+                    func message(_ count: Int) -> String {
+                        let next = count == hand.count ? targets.count : hand.count
+                        let width = doc.keyMapAlwaysShowsBothHands ? "Always show both hands" : "Expand when full"
+                        return "Preview · \(width) · \(count) windows · ⌫ for \(next) · Esc to close"
+                    }
+                    keyMapDemoMessage = message(targets.count)
+                    toggleDemoWindows = { [weak self] in
+                        guard let self else { return }
+                        var next = sample
+                        if demoState.snapshot.windows.count > hand.count { next.windows = Array(targets.prefix(hand.count)) }
+                        demoState.cancel()
+                        demoState.update(session.mapForDisplay(next, settings: doc))
+                        demoState.open()
+                        keyMapDemoMessage = message(next.windows.count)
+                        presenter.present(demoState, icons: demoIcons, status: keyMapDemoMessage ?? "")
+                    }
+                }
+            }
+        }
+        demoState.update(snapshot); demoState.open()
+        if showAssignments, let safari = apps.first(where: { $0.app == "Safari" }) {
+            _ = demoState.handle(.highlight(.target(safari.id)))
+        }
         if let i = args.firstIndex(of: "--prefix"), args.indices.contains(i+1) { _ = demoState.handle(.prefix(args[i+1])) }
         if let i = args.firstIndex(of: "--search"), args.indices.contains(i+1) {
             _ = demoState.handle(.beginSearch); _ = demoState.handle(.query(args[i+1]))
         }
-        presenter.present(demoState, icons: demoIcons, status: "")
+        presenter.present(demoState, icons: demoIcons, status: keyMapDemoMessage ?? "")
     }
     #if DEBUG
     /// Isolated UI fixture: real router, presenter and Carbon dispatcher; no global tap,
@@ -806,7 +867,18 @@ import UniformTypeIdentifiers
     }
     #endif
     private func demoEffect(_ effect: SelectionEffect) {
-        presenter.present(demoState, icons: demoIcons, status: "")
+        // The isolated app-letter preview can be tried repeatedly without
+        // dispatching a selection to a real window or starting an application.
+        if keyMapDemoMessage != nil {
+            if effect == .cancelled { NSApp.terminate(nil); return }
+            if case .selected(let id) = effect, let item = demoState.targets.first(where: { $0.id == id }) {
+                let action = !item.isRunning ? "Launch \(item.app)" : id.window == nil ? "Activate \(item.app)" : "Switch to \(item.title) in \(item.app)"
+                keyMapDemoMessage = "Preview · \(item.address.uppercased()) → \(action). Press Esc to close."
+                demoState.open()
+                _ = demoState.handle(.highlight(.target(id)))
+            }
+        }
+        presenter.present(demoState, icons: demoIcons, status: keyMapDemoMessage ?? "")
         if case .selected = effect { Trace.signposter.emitEvent("demoSelectionAccepted") }
     }
 }

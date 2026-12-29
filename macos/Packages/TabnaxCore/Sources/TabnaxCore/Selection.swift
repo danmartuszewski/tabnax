@@ -47,6 +47,8 @@ public struct Target: Equatable, Sendable {
     public var onScreen: Bool
     public var bundleID: String
     public var isRunning: Bool
+    /// Only set on a dedicated, manually assigned app tile in Key map.
+    public internal(set) var keyMapWindowCount: Int?
     /// Known and still answering, but left out of the app's current window list: it lives on
     /// another Space or behind a full-screen app. Selecting it lets macOS travel there.
     public var elsewhere: Bool
@@ -191,6 +193,9 @@ public struct AddressBook: Sendable {
 }
 
 public struct CatalogueSnapshot: Sendable, Equatable {
+    var keyMapAssignments: KeyMapAssignments?
+    var automaticKeyMap = false
+    var keyMapAlwaysShowsBothHands = false
     public var suppressedIDs: Set<TargetID> = []
     public var revision: UInt64
     public var windows: [Target]
@@ -272,6 +277,9 @@ public struct SelectionState: Equatable, Sendable {
     /// Fold and Canopy nest tabs under their owning app, so apps stay containers rather
     /// than addressable leaves there; every other mode is one flat, mixed pool.
     private static func leaves(_ snapshot: CatalogueSnapshot, mode: DisplayMode) -> [Target] {
+        if mode == .keyMap, let assignments = snapshot.keyMapAssignments {
+            return assignments.targets(in: snapshot)
+        }
         let base = (mode == .fold || mode == .canopy)
             ? snapshot.windows + snapshot.tabs + snapshot.apps.filter { !$0.isRunning }
             : snapshot.windows + snapshot.tabs + snapshot.apps
@@ -290,8 +298,8 @@ public struct SelectionState: Equatable, Sendable {
         return targets.filter { $0.address.hasPrefix(prefix) }
     }
     /// What a presenter draws, in place of `targets`/`matches`: one row per destination.
-    /// A closed assigned app, and an app whose windows or tabs are already listed, stay
-    /// addressable (their letters still work) without taking up a row.
+    /// Assigned apps normally stay addressable without a row. Key map makes each
+    /// reserved key visible, even when it can't launch its app.
     public var displayTargets: [Target] { memoized(\.displayTargets) { arranged(drawn(targets)) } }
     public var displayMatches: [Target] {
         if query == nil && prefix.isEmpty { return displayTargets }
@@ -302,15 +310,18 @@ public struct SelectionState: Equatable, Sendable {
         displayTargets.contains { $0.available && $0.address.isEmpty }
     }
     private func computeDisplayMatches() -> [Target] {
-        let visible = drawn(matches)
+        let visible = drawn(matches, includeLaunchers: !hasSearchTerms)
         // Ranked results keep their score order; grouped layouts only gather each app's together.
         if hasSearchTerms { return groupsByApp ? Self.groupedByOwner(visible) : visible }
         if query != nil, mode == .fold { return Self.groupedByOwner(visible, rank: ownerRanks) }
         return arranged(visible)
     }
-    private func drawn(_ candidates: [Target]) -> [Target] {
+    private func drawn(_ candidates: [Target], includeLaunchers: Bool = true) -> [Target] {
         let listed = Set(targets.lazy.filter { $0.id.window != nil }.map(\.groupOwner))
-        return candidates.filter { $0.isRunning && ($0.id.window != nil || !listed.contains($0.groupOwner)) }
+        return candidates.filter { target in
+            if target.keyMapWindowCount != nil { return target.isRunning || includeLaunchers }
+            return target.isRunning && (target.id.window != nil || !listed.contains(target.groupOwner))
+        }
     }
     /// Shore under the recency order is a plain most-recently-used list. Regrouping it by app
     /// would put rows between the current window and the one used just before it.
@@ -667,6 +678,8 @@ public extension SelectionState {
         active == other.active && session == other.session && mode == other.mode && prefix == other.prefix
             && cursor == other.cursor && pointerFocus == other.pointerFocus && query == other.query
             && ordering == other.ordering && focusHistory == other.focusHistory && snapshot.alphabet == other.snapshot.alphabet
+            && snapshot.keyMapAlwaysShowsBothHands == other.snapshot.keyMapAlwaysShowsBothHands
+            && snapshot.automaticKeyMap == other.snapshot.automaticKeyMap
             && snapshot.allocated == other.snapshot.allocated && targets == other.targets && snapshot.apps == other.snapshot.apps
             && (query == nil || searchMatches == other.searchMatches)
     }
@@ -688,10 +701,14 @@ public extension CatalogueSnapshot {
     /// An open session admits no new identity or new meaning for a learned code.
     /// Liveness/metadata may change; closed targets become unavailable until reopen.
     func reconcilingLive(_ latest: Self) -> Self {
+        // Automatic Key map can promote an overflow window when another closes.
+        // Keep its opening key usable until the next session, as long as the ID lives.
+        let keepOpeningKeys = automaticKeyMap && latest.automaticKeyMap
         func reconcile(_ old:[Target],_ new:[Target]) -> [Target] {
             let live = Dictionary(uniqueKeysWithValues:new.map { ($0.id,$0) })
             return old.filter { !latest.suppressedIDs.contains($0.id) }.map { target in
-                guard var updated = live[target.id], updated.address == target.address, updated.foldAddress == target.foldAddress else {
+                guard var updated = live[target.id],
+                      keepOpeningKeys || (updated.address == target.address && updated.foldAddress == target.foldAddress) else {
                     var unavailable = target; unavailable.available = false; return unavailable
                 }
                 updated.address = target.address; updated.foldAddress = target.foldAddress; return updated
@@ -701,6 +718,12 @@ public extension CatalogueSnapshot {
         result.suppressedIDs = latest.suppressedIDs
         result.revision = latest.revision; result.windows = reconcile(windows,latest.windows)
         result.apps = reconcile(apps,latest.apps); result.tabs = reconcile(tabs,latest.tabs); result.history = latest.history
+        // A newly excluded title disappears immediately. Don't let that turn a
+        // multi-window app key into a different shortcut until the next opening.
+        if let keys = keyMapAssignments, keys.frozenAddresses == nil,
+           result.windows.count != windows.count || result.tabs.count != tabs.count || result.apps.count != apps.count {
+            result.keyMapAssignments?.frozenAddresses = Dictionary(uniqueKeysWithValues: keys.targets(in: self).map { ($0.id, $0.address) })
+        }
         return result
     }
 }

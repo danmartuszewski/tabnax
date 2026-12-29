@@ -336,6 +336,119 @@ final class FilteringLayoutTests: XCTestCase {
         XCTAssertEqual(state.handle(.letter("k")), .selected(windows[11].id))
     }
 
+    @MainActor func testAutomaticKeyMapGrowsAndShrinksBetweenOpenings() throws {
+        let surface = SwitcherSurfacePresenter()
+        surface.previewOnly = true
+        surface.displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        defer { surface.dismiss() }
+        var doc = SettingsDocument(); doc.mode = .keyMap; doc.keyMapIgnoresAppLetters = true
+        surface.settings = doc
+        let windows = (0..<11).map { Target(id: .init(process: UUID(), window: UUID()), app: "Archive", title: "Folder \($0)") }
+        var labels = LabelSession(selection: doc.selection)
+        var state = SelectionState(); state.configure(mode: .keyMap)
+        func show(_ count: Int) -> CGFloat {
+            let source = CatalogueSnapshot(windows: Array(windows.prefix(count)))
+            state.cancel(); state.update(labels.mapForDisplay(source, settings: doc)); state.open()
+            surface.present(state, icons: [:], status: "")
+            return surface.embeddedView.frame.width
+        }
+        let compact = show(10)
+        let wide = show(11)
+        XCTAssertGreaterThan(wide, compact)
+        let buttons = descendants(surface.embeddedView).compactMap { $0 as? NSButton }
+        let a = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "target-a" })
+        let j = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "target-j" })
+        XCTAssertLessThan(a.frame.maxX, j.frame.minX)
+        XCTAssertEqual(a.frame.midY, j.frame.midY, accuracy: 1)
+        XCTAssertEqual(state.handle(.letter("a")), .selected(windows[10].id))
+        XCTAssertEqual(show(10), compact)
+        XCTAssertFalse(state.claimsLetter("a"))
+    }
+
+    @MainActor func testFixedKeyMapKeepsScreenFramesWhenTheOtherHandFills() throws {
+        let surface = SwitcherSurfacePresenter()
+        surface.previewOnly = true
+        surface.displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        defer { surface.dismiss() }
+        var doc = SettingsDocument()
+        doc.mode = .keyMap
+        doc.keyMapIgnoresAppLetters = true
+        doc.keyMapAlwaysShowsBothHands = true
+        surface.settings = doc
+        let windows = (0..<14).map { Target(id: .init(process: UUID(), window: UUID()), app: "Archive", title: "Folder \($0)") }
+        var labels = LabelSession(selection: doc.selection)
+        var state = SelectionState(); state.configure(mode: .keyMap)
+        func show(_ count: Int) throws -> [CGRect] {
+            let source = CatalogueSnapshot(windows: Array(windows.prefix(count)))
+            state.cancel(); state.update(labels.mapForDisplay(source, settings: doc)); state.open()
+            surface.present(state, icons: [:], status: "")
+            let buttons = descendants(surface.embeddedView).compactMap { $0 as? NSButton }
+            return try doc.selection.alphabet.map { key in
+                let button = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "target-\(key)" })
+                let panel = try XCTUnwrap(button.window)
+                return panel.convertToScreen(button.convert(button.bounds, to: nil))
+            }
+        }
+        let first = try show(10)
+        let k = try XCTUnwrap(state.targets.first { $0.address == "k" })
+        XCTAssertFalse(state.claimsLetter("a"))
+        XCTAssertEqual(try show(14), first)
+        XCTAssertTrue(state.claimsLetter("a"))
+        XCTAssertEqual(state.handle(.letter("k")), .selected(k.id))
+        XCTAssertEqual(try show(10), first)
+        XCTAssertFalse(state.claimsLetter("a"))
+        XCTAssertEqual(state.handle(.letter("k")), .selected(k.id))
+    }
+
+    @MainActor func testKeyMapShowsAssignedAppCountHighlightsWindowsAndDimsLaunchers() throws {
+        let surface = SwitcherSurfacePresenter()
+        surface.previewOnly = true
+        surface.displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        defer { surface.dismiss() }
+        var selection = SelectionPreferences(); selection.choose(.all)
+        selection.appShortcuts.enabled = true; selection.appShortcuts.launchClosedApps = true
+        selection.appShortcuts.assignments = [("Editor", "j"), ("Mail", "m"), ("Offline", "o")].map {
+            .init(bundleID: "test." + $0.0, name: $0.0, path: "/\($0.0).app", letter: $0.1)
+        }
+        let apps = selection.appShortcuts.assignments.map {
+            Target(id: $0.targetID, app: $0.name, title: $0.name, available: $0.letter != "o",
+                   bundleID: $0.bundleID, isRunning: $0.letter == "j")
+        }
+        let windows = ["First", "Second"].map {
+            Target(id: .init(process: apps[0].id.process, window: UUID()), app: "Editor", title: $0)
+        }
+        var labels = LabelSession(selection: selection)
+        let snapshot = labels.map(.init(windows: windows, apps: apps))
+        var state = SelectionState(); state.configure(mode: .keyMap); state.update(snapshot); state.open()
+        func button(_ code: String) throws -> NSButton {
+            try XCTUnwrap(descendants(surface.embeddedView).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "target-" + code })
+        }
+        surface.present(state, icons: [:], status: "")
+        let launch = try button("m"), offline = try button("o")
+        XCTAssertTrue(launch.isEnabled); XCTAssertLessThan(launch.alphaValue, 1)
+        XCTAssertFalse(offline.isEnabled); XCTAssertLessThan(offline.alphaValue, launch.alphaValue)
+        var chosen: TargetID?
+        surface.onChoose = { id, _ in chosen = id }
+        XCTAssertTrue(launch.accessibilityPerformPress()); XCTAssertEqual(chosen, apps[1].id)
+        XCTAssertFalse(offline.accessibilityPerformPress())
+        let app = try button("j")
+        XCTAssertTrue(app.accessibilityLabel()?.contains("2 windows") == true)
+        let badge = try XCTUnwrap(app.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "2" })
+        surface.embeddedView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(badge.isHidden); XCTAssertTrue(app.bounds.contains(badge.frame))
+        let related = try button(snapshot.windows[1].address)
+        let normal = related.layer?.borderColor
+        _ = state.handle(.highlight(.target(apps[0].id)))
+        surface.present(state, icons: [:], status: "")
+        XCTAssertNotEqual(related.layer?.borderColor, normal)
+        XCTAssertEqual(related.layer?.borderColor, app.layer?.borderColor)
+        _ = state.handle(.highlight(.target(windows[0].id)))
+        surface.present(state, icons: [:], status: "")
+        XCTAssertEqual(related.layer?.borderColor, normal)
+        XCTAssertEqual(state.handle(.letter("o")), .none)
+        XCTAssertEqual(state.handle(.letter("m")), .selected(apps[1].id))
+    }
+
     @MainActor func testKeyMapFitsHandPresetsAndLargeLabelsWithoutOverlappingTargets() throws {
         for alphabet in [HandPreset.right.alphabet, HandPreset.left.alphabet, HandPreset.both.alphabet, HandPreset.all.alphabet] {
             let windows = alphabet.map { Target(id: .init(process: UUID(), window: UUID()), app: "Editor", title: "Document \($0)", address: String($0)) }
@@ -1894,7 +2007,7 @@ extension SettingsContractTests {
 
 final class AppShortcutContractTests: XCTestCase {
     @MainActor func testApplyingFixedLetterUpdatesLiveAndPreviewAssignmentsInEveryNamespace() throws {
-        for mode in [DisplayMode.shore, .fold, .canopy] {
+        for mode in [DisplayMode.shore, .fold, .canopy, .keyMap] {
             let domain = "pl.tabnax.tests.\(UUID())"
             let defaults = UserDefaults(suiteName:domain)!
             defer { defaults.removePersistentDomain(forName:domain) }
@@ -1967,6 +2080,9 @@ final class AppShortcutContractTests: XCTestCase {
         XCTAssertTrue(ApplicationShortcuts.includingClosedApps(.init(),preferences:p).apps.isEmpty)
         p.enabled = true
         XCTAssertTrue(ApplicationShortcuts.includingClosedApps(.init(),preferences:p).apps.isEmpty)
+        let reserved = ApplicationShortcuts.includingClosedApps(.init(), preferences: p, showReservations: true)
+        XCTAssertEqual(reserved.apps.count, 2)
+        XCTAssertTrue(reserved.apps.allSatisfy { !$0.isRunning && !$0.available })
         p.launchClosedApps = true
         let source = ApplicationShortcuts.includingClosedApps(.init(),preferences:p)
         XCTAssertEqual(source.apps.count,2); XCTAssertTrue(source.apps[0].available); XCTAssertFalse(source.apps[1].available)
@@ -2068,7 +2184,7 @@ extension SettingsContractTests {
             { $0.browsers.enabled = false }, { $0.browsers.automatic = false },
             { $0.browsers.selected = [.arc] }, { $0.browsers.range = .activeWindow },
             { $0.windowActionsEnabled = false }, { $0.allDisplays = true },
-            { $0.mode = .canopy }
+            { $0.mode = .canopy }, { $0.keyMapIgnoresAppLetters = true }, { $0.keyMapAlwaysShowsBothHands = true }
         ]
         for change in changes {
             let before = preferences.document
@@ -2080,6 +2196,110 @@ extension SettingsContractTests {
             XCTAssertEqual(Preferences(defaults:defaults).document,before)
         }
     }
+    @MainActor func testKeyMapPlacementPreviewTracksKeyboardWidth() throws {
+        let domain = "pl.tabnax.tests.\(UUID())"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = SettingsModel(preferences: Preferences(defaults: defaults))
+        model.change { doc in
+            doc.mode = .keyMap
+            doc.browsers.enabled = false
+            doc.keyMapIgnoresAppLetters = true
+        }
+        func frame() -> CGRect {
+            let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+            return SwitcherGeometry.previewFrame(placement: .defaults(for: .keyMap), mode: .keyMap, count: 10,
+                                                 screen: screen, visible: screen, canvas: screen.size,
+                                                 keyMap: model.previewState.keyMap)
+        }
+        let compact = frame()
+        XCTAssertEqual(model.previewState.displayTargets.count, 10)
+        XCTAssertEqual(compact.width, 868)
+        model.change { $0.keyMapAlwaysShowsBothHands = true }
+        let full = frame()
+        XCTAssertEqual(full.width, 1292)
+        XCTAssertEqual(full.midX, compact.midX)
+        XCTAssertEqual(model.previewState.keyMap.emptyKeys.count, 16)
+        model.change { $0.keyMapAlwaysShowsBothHands = false }
+        XCTAssertEqual(frame(), compact)
+        model.change { $0.browsers.enabled = true }
+        XCTAssertEqual(frame(), full)
+    }
+
+    @MainActor func testKeyMapWidthChangesPreviewAndPersistsIndependentlyOfAppLetters() throws {
+        let domain = "pl.tabnax.tests.\(UUID())"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults)
+        var doc = preferences.document
+        doc.mode = .keyMap
+        doc.selection.appShortcuts.enabled = true
+        doc.selection.appShortcuts.assignments = [
+            .init(bundleID: "test.editor", name: "Editor", path: "/Editor.app", letter: "a")
+        ]
+        XCTAssertTrue(preferences.commit(doc))
+        let model = SettingsModel(preferences: preferences)
+        let app = Target(id: .init(process: UUID()), app: "Editor", title: "Editor", bundleID: "test.editor")
+        let window = Target(id: .init(process: app.id.process, window: UUID()), app: "Editor", title: "Draft")
+        model.receive(.init(windows: [window], apps: [app]), session: LabelSession(selection: doc.selection))
+        XCTAssertTrue(SettingsModel.previewRelevantKeyPaths.contains(\SettingsDocument.keyMapAlwaysShowsBothHands))
+        XCTAssertEqual(model.keyMapWindowCount.onKeyboard, 0)
+        model.change { $0.keyMapAlwaysShowsBothHands = true }
+        XCTAssertEqual(model.previewState.keyMap.span, 10)
+        XCTAssertEqual(model.keyMapWindowCount.onKeyboard, 1)
+        XCTAssertEqual(model.previewState.displayTargets.first { $0.address == "a" }?.id, window.id)
+        XCTAssertTrue(Preferences(defaults: defaults).document.keyMapAlwaysShowsBothHands)
+        model.change { $0.keyMapIgnoresAppLetters = true }
+        XCTAssertEqual(model.previewState.keyMap.span, 10)
+        XCTAssertFalse(model.previewState.claimsLetter("a"))
+        let targets = model.previewState.displayTargets
+        model.change { $0.keyMapAlwaysShowsBothHands = false }
+        XCTAssertEqual(model.previewState.keyMap.span, 5)
+        XCTAssertEqual(model.previewState.displayTargets, targets)
+        XCTAssertEqual(preferences.document.selection, doc.selection)
+        XCTAssertFalse(model.dirty)
+    }
+
+    @MainActor func testKeyMapCanIgnoreAppLettersWithoutEditingAssignmentsOrLaunchingApps() throws {
+        let domain = "pl.tabnax.tests.\(UUID())"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = Preferences(defaults: defaults)
+        var doc = preferences.document
+        doc.mode = .keyMap
+        let editor = try ApplicationShortcuts.assignment(at: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), letter: "j")
+        doc.selection.appShortcuts.enabled = true
+        doc.selection.appShortcuts.launchClosedApps = true
+        doc.selection.appShortcuts.assignments = [editor]
+        XCTAssertTrue(preferences.commit(doc))
+        let model = SettingsModel(preferences: preferences)
+        XCTAssertTrue(SettingsModel.previewRelevantKeyPaths.contains(\SettingsDocument.keyMapIgnoresAppLetters))
+        XCTAssertEqual(model.keyMapWindowCount.onKeyboard, 9)
+        XCTAssertEqual(model.previewState.displayTargets.first { $0.address == "j" }?.id, editor.targetID)
+        model.change { $0.keyMapIgnoresAppLetters = true }
+        XCTAssertFalse(model.dirty)
+        XCTAssertEqual(model.keyMapWindowCount.onKeyboard, 10)
+        XCTAssertEqual(model.keyMapWindowCount.total, 10)
+        XCTAssertEqual(preferences.document.selection, doc.selection)
+        XCTAssertTrue(Preferences(defaults: defaults).document.ignoresAppLetters)
+        let target = try XCTUnwrap(model.previewState.displayTargets.first { $0.address == "j" })
+        XCTAssertNotNil(target.id.window)
+        XCTAssertFalse(model.previewState.targets.contains { $0.id == editor.targetID })
+        model.previewKey(.letter("j"))
+        XCTAssertTrue(model.previewMessage.contains(target.title))
+        model.draft.appShortcuts.assignments[0].letter = "k"; model.stageApps()
+        XCTAssertEqual(model.changedLabels, 0)
+        XCTAssertEqual(model.previewState.displayTargets.first { $0.address == "j" }?.id, target.id)
+        model.discard()
+        model.change { $0.mode = .shore }
+        XCTAssertEqual(model.previewState.targets.first { $0.address == "j" }?.id, editor.targetID)
+        model.change { $0.mode = .keyMap }
+        XCTAssertTrue(preferences.document.ignoresAppLetters)
+        model.change { $0.keyMapIgnoresAppLetters = false }
+        XCTAssertEqual(model.previewState.displayTargets.first { $0.address == "j" }?.id, editor.targetID)
+        XCTAssertEqual(preferences.document, doc)
+    }
+
     @MainActor func testPreviewFiltersKeepLabelsAndGroupedBrowserOwners() throws {
         let domain = "pl.tabnax.tests.\(UUID())"
         let defaults = UserDefaults(suiteName:domain)!

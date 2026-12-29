@@ -197,7 +197,8 @@ struct PositionPreview: View {
     let placement: Placement
     let mode: DisplayMode
     let appearance: AppearancePreferences
-    let targets: [Target]
+    let state: SelectionState
+    private var targets: [Target] { state.targets }
     var compact = false
     @Environment(\.colorScheme) private var scheme
     private var external: Bool { placement.display == .focused }
@@ -247,7 +248,10 @@ struct PositionPreview: View {
     private func desktop(size:CGSize) -> some View {
         let screen = CGRect(x:0,y:0,width:1440,height:1440*size.height/max(1,size.width))
         let visible = CGRect(x:0,y:76,width:1440,height:screen.height-104)
-        let frame = SwitcherGeometry.previewFrame(placement:placement,mode:mode,count:min(4,targets.count),screen:screen,visible:visible,canvas:size)
+        let keyboard = mode == .keyMap ? state.keyMap : nil
+        let frame = SwitcherGeometry.previewFrame(placement:placement,mode:mode,count:min(4,targets.count),
+                                                  screen:screen,visible:visible,canvas:size,keyMap:keyboard)
+        let sample = mode == .keyMap ? state.displayTargets : Array(targets.dropFirst(mode == .beacons ? 2 : 0).prefix(4))
         let dark = appearance.source == .dark || (appearance.source == .system && scheme == .dark)
         let tokens = ThemeTokens.resolve(appearance,dark:dark)
         return ZStack(alignment:.topLeading) {
@@ -268,7 +272,7 @@ struct PositionPreview: View {
                         .offset(x:15+CGFloat(index)*64,y:37+CGFloat(index)*45)
                 }
             }
-            MiniatureSwitcher(mode:mode,tokens:tokens,targets:Array((mode == .beacons ? Array(targets.dropFirst(2)) : targets).prefix(4)))
+            MiniatureSwitcher(mode:mode,tokens:tokens,targets:sample,keyboard:keyboard,highlight:state.highlightedTarget?.id)
                 .frame(width:frame.width,height:frame.height)
                 .background(Color(nsColor:NSColor(tokens.surface)),in:RoundedRectangle(cornerRadius:5))
                 .overlay(RoundedRectangle(cornerRadius:5).stroke(Color(nsColor:NSColor(tokens.secondary)).opacity(0.65),lineWidth:0.7))
@@ -282,6 +286,8 @@ private struct MiniatureSwitcher: View {
     let mode: DisplayMode
     let tokens: ThemeTokens
     let targets: [Target]
+    let keyboard: KeyMapLayout?
+    let highlight: TargetID?
     private var grid: Bool { mode == .canopy }
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
@@ -291,8 +297,8 @@ private struct MiniatureSwitcher: View {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:5) {
                     ForEach(targets.indices,id:\.self) { i in row(i).padding(3).background(Color(nsColor:NSColor(tokens.key)).opacity(0.12),in:RoundedRectangle(cornerRadius:3)) }
                 }
-            } else if mode == .keyMap {
-                LayoutGlyph(mode:mode).frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else if let keyboard {
+                keyboardPreview(keyboard)
             } else if mode == .reel {
                 HStack(spacing:5) {
                     ForEach(targets.indices,id:\.self) { i in
@@ -314,6 +320,31 @@ private struct MiniatureSwitcher: View {
             }
             Spacer(minLength:0)
         }.padding(6).foregroundStyle(Color(nsColor:NSColor(tokens.text))).allowsHitTesting(false).accessibilityHidden(true)
+    }
+    /// Scale the live key positions so the placement preview reflects both width
+    /// choices, including the empty keys the user can learn by sight.
+    private func keyboardPreview(_ map: KeyMapLayout) -> some View {
+        Canvas { context, size in
+            let rows = max(1, map.keyboardRows)
+            let height = size.height / CGFloat(rows)
+            let text = Color(nsColor: NSColor(tokens.text))
+            func key(_ letter: String, _ position: KeyMapLayout.Position, empty: Bool = false, selected: Bool = false) {
+                guard position.row < rows, (0...1).contains(position.center) else { return }
+                let width = position.width * size.width
+                let rect = CGRect(x: position.center * size.width - width/2, y: CGFloat(position.row) * height,
+                                  width: width, height: height).insetBy(dx: 1, dy: 1)
+                guard rect.width > 0, rect.height > 0 else { return }
+                let fill = selected ? Color(nsColor: NSColor(tokens.selection)) : text.opacity(empty ? 0.05 : 0.16)
+                let ink = selected ? Color(nsColor: NSColor(tokens.selection.readableText)) : text.opacity(empty ? 0.4 : 1)
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(fill))
+                let label = Text(letter.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(ink)
+                context.draw(label, at: CGPoint(x: rect.midX, y: rect.midY))
+            }
+            for guide in map.emptyKeys { key(guide.letter, guide.position, empty: true) }
+            for target in targets {
+                if let position = map.positions[target.id] { key(target.address, position, selected: target.id == highlight) }
+            }
+        }
     }
     private func row(_ index:Int) -> some View {
         HStack(spacing:4) {

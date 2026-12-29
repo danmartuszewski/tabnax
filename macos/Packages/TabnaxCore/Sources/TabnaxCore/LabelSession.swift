@@ -9,6 +9,7 @@ public struct LabelSession: Sendable {
     /// Windows, tabs, and apps all draw addresses from this one book, so nothing
     /// visible together can ever collide on the same label.
     public private(set) var pool: AddressBook
+    private var automaticKeyMap: AutomaticKeyMap?
     /// Fold/Canopy app head letters live in their own book, separate from `pool`, so a
     /// handful of apps never gets crowded out of single-letter addresses by windows/tabs,
     /// and so an app's own initial (the alphabet's last letter included) is never
@@ -49,6 +50,31 @@ public struct LabelSession: Sendable {
             }
         }
     }
+    /// Settings and the live switcher use the same visibility and allocation rules.
+    /// The normal book holds labels across omissions. Automatic Key map instead
+    /// allocates after filtering so a hidden window cannot leave a hole on the keyboard.
+    public mutating func mapForDisplay(_ source: CatalogueSnapshot, settings: SettingsDocument,
+                                       includeTab: (Target) -> Bool = { _ in true }) -> CatalogueSnapshot {
+        let automatic = settings.ignoresAppLetters
+        let shortcuts = settings.activeAppShortcuts
+        var result = settings.exclusions.applying(to: automatic ? source : map(source))
+        result.windows.removeAll { (!settings.includeMinimized && $0.minimized) || (!settings.includeHidden && $0.hidden) }
+        result.apps.removeAll { app in
+            (automatic && !app.isRunning) || (!settings.includeHidden && app.hidden && shortcuts.assignment(for: app) == nil)
+        }
+        result.tabs.removeAll { !settings.browsers.enabled || $0.excluded || !includeTab($0) }
+        if automatic {
+            if automaticKeyMap == nil {
+                automaticKeyMap = AutomaticKeyMap(alphabet: selection.alphabet, policy: selection.policy)
+            }
+            result.alphabet = selection.alphabet
+            automaticKeyMap?.assign(to: &result)
+        }
+        // The extra guides affect layout and arrow navigation, never the address book.
+        result.keyMapAlwaysShowsBothHands = settings.mode == .keyMap && settings.keyMapAlwaysShowsBothHands
+        return result
+    }
+
     public mutating func map(_ source: CatalogueSnapshot) -> CatalogueSnapshot {
         var result = source
         result.alphabet = selection.alphabet
@@ -147,6 +173,11 @@ public struct LabelSession: Sendable {
         }
         pins = pins.filter { id,_ in combinedIDs.contains(id) }
         foldPins = foldPins.filter { id,_ in combinedIDs.contains(id) }
+        // Capture the resolved process, not just its bundle ID. Only one instance
+        // owns the letter. Count windows later, after visibility filters run.
+        result.keyMapAssignments = appIdentities.isEmpty ? nil : KeyMapAssignments(
+            owners: Set(appIdentities.keys), vocabulary: pool.vocabulary,
+            pinnedLabels: Dictionary(uniqueKeysWithValues: pins.keys.map { ($0, pool.assignments[$0] ?? "") }))
         result.allocated = pool.allocated
         return result
     }
@@ -159,6 +190,7 @@ public struct LabelSession: Sendable {
         else if proposed.policy != selection.policy || shortcutsChanged {
             let fresh = Self(selection:proposed)
             candidate.pool = fresh.pool
+            if proposed.policy != selection.policy { candidate.automaticKeyMap = nil }
             // A newly fixed letter can already belong to an automatic Fold/Canopy head.
             // Rebuild that cache on assignment changes, reserving fixed letters first.
             // Ordinary catalogue updates and launching toggles keep the cached books.
@@ -255,7 +287,7 @@ public struct LabelSession: Sendable {
         var result = self
         let fresh = Self(selection:selection)
         switch namespace {
-        case .pool: result.pool = fresh.pool; result.pins = [:]; result.flatChildren = [:]
+        case .pool: result.pool = fresh.pool; result.pins = [:]; result.flatChildren = [:]; result.automaticKeyMap = nil
         case .fold: result.children = [:]; result.foldPins = [:]; result.heads = fresh.heads
         }
         return result
