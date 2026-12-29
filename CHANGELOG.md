@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/danmartuszewski/tabnax/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+
+### Features
+
+* added Key map options for keyboard width and ignoring app letters ([dd98b4d](https://github.com/danmartuszewski/tabnax/commit/dd98b4d0f0af4f1843e6b2307bd4e8c4661906a1))
+
+
+### Performance Improvements
+
+* sped up switcher navigation, search and window refreshes ([3d65302](https://github.com/danmartuszewski/tabnax/commit/3d653026e23edf4e17d933b97463f769217196b8))
+
 ## [0.4.0](https://github.com/danmartuszewski/tabnax/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
