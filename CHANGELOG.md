@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/danmartuszewski/tabnax/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### Features
+
+* added Key map for switching windows by their QWERTY positions ([49d87b5](https://github.com/danmartuszewski/tabnax/commit/49d87b502d0c8d09eae3d40b33b30e0df7c45f3f))
+
 ## [0.3.0](https://github.com/danmartuszewski/tabnax/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
