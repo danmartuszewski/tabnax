@@ -1,0 +1,1100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:,">
+  <title>Tabnax · Window switcher lab</title>
+  <style>
+    :root {
+      --lime: #dcf89a;
+      --muted: #b6bcc6;
+      --line: #ffffff20;
+      --surface: #181b22;
+      --radius: 26px;
+      --bar: 68px;
+      font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #fafbfd;
+      background: #122335;
+      -webkit-font-smoothing: antialiased;
+    }
+    * { box-sizing: border-box }
+    body, h1, h2, h3, p { margin: 0 }
+    body { min-height: 100svh; isolation: isolate; background: #070f1e }
+    button, select, input { font: inherit; color: inherit; border: 0; background: none; padding: 0 }
+    button, select, label:has(select) { cursor: pointer; touch-action: manipulation }
+    button, a, input, select { -webkit-tap-highlight-color: transparent }
+    button:hover { color: white; background: #ffffff0f }
+    :focus-visible { outline: 2px solid #fff; outline-offset: 3px }
+    [hidden] { display: none !important }
+    .svg-defs, .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+    .ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+    .app { display: block; flex-shrink: 0; width: 38px; height: 38px; filter: drop-shadow(0 2px 2px #0003) }
+    kbd { display: inline-grid; place-items: center; padding: 0 6px; height: 22px; min-width: 22px; border-radius: 5px;
+      border: 1px solid #ffffff36; background: #ffffff0a; color: #f0f3f6; font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif }
+    kbd .ico { width: 14px; height: 14px }
+    #landscape { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -2; pointer-events: none }
+    .bar, .cluster, .bar button, .segment, .brand, .tool, .switch-head, .status, .tips, .tips span,
+    .switch-foot, .switch-foot button, .select, .search-button, .search-box, .cta, .trial { display: flex; align-items: center; gap: 8px }
+    .bar { min-height: var(--bar); padding: 10px clamp(18px, 2.6vw, 48px); justify-content: space-between;
+      background: #12151bf7; border-bottom: 1px solid #ffffff15; user-select: none }
+    .brand { gap: 11px; font-size: 20px; letter-spacing: -.8px; font-weight: 680 }
+    .brand svg { width: 32px; height: 32px }
+    .brand small { border-left: 1px solid var(--line); padding-left: 15px; margin-left: 5px; letter-spacing: 0; color: #b6bbc3; font-size: 14px; font-weight: 450 }
+    .segment { gap: 2px; padding: 3px; border-radius: 12px; background: #080a0e91; border: 1px solid #ffffff1a }
+    @media(min-width: 1000px) { .segment { position: absolute; left: 50%; transform: translateX(-50%) } }
+    .bar button, .cta { border-radius: 9px; font-weight: 550; font-size: 13px; padding: 0 14px; height: 36px; white-space: nowrap; justify-content: center }
+    .bar button { color: #c1c6ce }
+    .bar button:hover { color: white }
+    .bar .segment button { height: 33px }
+    .bar [aria-pressed=true] { color: white; background: #353a44; box-shadow: inset 0 1px 0 #ffffff17, 0 1px 4px #0004 }
+    .bar [aria-pressed=true] .ico { color: var(--lime) }
+    .bar .cta, .cta { background: var(--lime); color: #19220e; font-weight: 630 }
+    .bar .cta:hover, .cta:hover { background: #ebffbe; color: #0c1406 }
+    @media (max-aspect-ratio: 1/1) { #landscape { object-fit: cover; object-position: 76% 50% } }
+    main { display: grid; height: calc(100svh - var(--bar)); grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 1fr);
+      justify-items: center; align-items: center; padding: 0 18px }
+    #stage { grid-row: 2; display: grid; place-items: center; width: 100%; min-width: 0; padding: 8px 0; outline: none }
+    .tips { grid-row: 3; gap: 24px; align-self: end; padding: 10px 0 clamp(16px, 4vh, 40px); color: #e2e6ee; font-size: 13px; font-weight: 450; text-shadow: 0 1px 4px #0009 }
+    .tips span { white-space: nowrap }
+    .tips kbd { background: #1d2738b5; border-color: #ffffff55; box-shadow: 0 1px 1px #0003; min-height: 24px }
+    .glass, dialog {
+      border: 1px solid #ffffff38;
+      border-radius: var(--radius);
+      background: linear-gradient(140deg, #30333ae6 0%, #23262eeb 48%, #161a21f2 100%);
+      box-shadow: 0 26px 74px #060b195e, 0 5px 16px #0e0e1a47, 0 0 0 1px #090a0d4d, inset 0 1px 0 #ffffff10;
+      -webkit-backdrop-filter: blur(40px) saturate(130%);
+      backdrop-filter: blur(40px) saturate(130%);
+    }
+    #switcher { width: min(862px, 100%); --inset: 20px; --gap: 10px; --height: clamp(109px, 13vh, 119px); --shelf-height: 57px;
+      user-select: none; container-type: inline-size; min-width: 0 }
+    /* Reserve the overflow strip outside the glass so adding windows cannot move the keys. */
+    body:not(.testing) #switcher:not(.list):not(:has(.shelf)) { margin-bottom: calc(var(--gap) + var(--shelf-height)) }
+    @media (max-width: 762px) { #switcher { --shelf-height: 121px } }
+    @media (max-width: 569px) { #switcher { --shelf-height: 93px } }
+    .switch-head, .switch-foot { padding: 0 calc(var(--inset) + 3px); justify-content: space-between }
+    .switch-head { height: 65px; gap: 12px }
+    .switch-head .cluster { gap: 11px }
+    .select { position: relative; font-weight: 580; font-size: 15px; min-width: 0; white-space: nowrap }
+    .select .ico:first-child { width: 20px; height: 20px }
+    .select .chevron { width: 13px; height: 13px; color: #cacfd7 }
+    .select:hover .chevron { color: white }
+    .select:focus-within { outline: 2px solid white; outline-offset: 4px; border-radius: 4px }
+    .select select { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100% }
+    .hand { font-size: 13px; color: #c9cdd5; font-weight: 490; gap: 5px }
+    .divider { height: 16px; width: 1px; background: var(--line); margin: 0 5px }
+    .search-button { color: #c5cad2; border-radius: 8px; height: 32px; gap: 7px; padding: 0 7px; font-size: 13px }
+    .search-button kbd { height: 19px; min-width: 18px; padding: 0; margin-left: 2px }
+    .round { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 50%; color: #cdd1d6; background: #ffffff10; flex-shrink: 0 }
+    .round .ico { width: 15px; height: 15px }
+    .round:hover { background: #ffffff28 }
+    .search-box { flex: 1; min-width: 0; height: 38px; background: #0003; border: 1px solid #dcf89a91; border-radius: 11px; padding: 0 10px; color: #ccd1d9 }
+    .search-box input { flex: 1; min-width: 0; outline: 0; font-size: 16px; color: white }
+    .search-box input::placeholder { color: #acb1bc }
+    #match-count { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums }
+    /* The left half needs 5.25 pitches to include Q through G. */
+    #keys { --pitch: 20%; margin: 0 var(--inset); display: grid; gap: var(--gap); position: relative }
+    #keys.left-hand { --pitch: 19.047619% }
+    .key-row { display: flex; gap: var(--gap); position: relative; width: calc(100% + var(--gap)); height: var(--height) }
+    .ghosts + .key { margin-left: calc(var(--start) * var(--pitch)) }
+    .key { flex: 0 0 calc(var(--pitch) - var(--gap)); min-width: 0; position: relative; display: flex; flex-direction: column;
+      justify-content: space-between; align-items: stretch; text-align: left; padding: 13px 15px 14px; border-radius: 15px;
+      background: linear-gradient(#ffffff15, #ffffff0e), #30343c;
+      border: 1px solid #ffffff16; box-shadow: inset 0 1px #ffffff12, inset 0 -3px #00000020, 0 2px 2px #050a1138, 0 1px 0 1px #13171e99 }
+    .face { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px }
+    .letter { font: 600 21px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--lime); margin-top: 1px; position: relative }
+    .bump::after { content: ""; height: 2px; width: 12px; position: absolute; left: 50%; transform: translateX(-50%); bottom: -6px; border-radius: 3px; background: currentColor; opacity: .8 }
+    .label { min-width: 0; display: block }
+    .name, .detail, .truncate { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    .name { font-size: 15px; font-weight: 570; letter-spacing: -.2px }
+    .detail { color: #b7bdc8; font-size: 12px; line-height: 1.35; margin-top: 1px }
+    [aria-current=true] .detail::before, .current-dot { content: ""; display: inline-block; vertical-align: 2px; margin-right: 5px; width: 6px; height: 6px; background: #a4d5ff; border-radius: 50% }
+    .key:hover, .row:hover { background: #515761; border-color: #ffffff55 }
+    .key:active { transform: translateY(1px) }
+    .key.picked, .row.picked { background: linear-gradient(#e3fba9, #d2f28b); color: #14200c; border-color: #efffc7 }
+    .picked .letter, .picked .detail { color: #3b5224 }
+    .picked[aria-current=true] .detail::before { background: #195da0 }
+    .ghost { pointer-events: none; position: absolute; height: 100%; top: 0; width: calc(var(--pitch) - var(--gap));
+      left: calc(var(--x) * var(--pitch)); border-radius: 15px; border: 1px solid #ffffff0e; background: #ffffff04; color: #ffffff38;
+      padding: 13px 15px; font-size: 21px; font-weight: 520; text-align: right }
+    .ghost.left { mask-image: linear-gradient(to right, transparent 12%, black 97%) }
+    .ghost.right { mask-image: linear-gradient(to left, transparent 12%, black 97%); text-align: left }
+    .ghost.dim { mask-image: linear-gradient(to right, black, transparent); text-align: left }
+    .ghosts { position: absolute; inset: 0 var(--gap) 0 0; overflow: hidden; border-radius: 15px }
+    .ghosts-inner { width: calc(100% + var(--gap)); height: 100%; position: relative }
+    .unavailable { opacity: .45; box-shadow: none; background: #ffffff05; cursor: default }
+    .unavailable .letter { color: #c4cad2 }
+    .off { opacity: .23; pointer-events: none; filter: grayscale(.85) }
+    .switch-foot { min-height: 53px; margin-top: 18px; border-top: 1px solid var(--line); color: #c3c9d2; font-size: 13px; gap: 12px }
+    .switch-foot button { min-width: 0; font-size: inherit; height: 34px; border-radius: 8px }
+    .switch-foot strong { color: #f3f5f8; font-weight: 550 }
+    .switch-foot .cluster { flex-shrink: 0; gap: 6px }
+    .switch-foot .cluster kbd { min-width: 20px; padding: 0 3px }
+    .switch-foot .cluster kbd + kbd { margin-left: -3px }
+    .switch-foot .cluster .ico { width: 12px }
+    .switch-foot .current-dot { margin: 0 }
+    .switch-foot .status { min-width: 0; flex: 1 }
+    .switch-foot .status:disabled { pointer-events: none }
+    .shelf { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; height: var(--shelf-height) }
+    .row { display: flex; align-items: center; text-align: left; width: 100%; gap: 12px; border: 1px solid transparent; padding: 6px 12px; border-radius: 10px; min-width: 0 }
+    .row .letter { font-size: 15px; border-radius: 6px; padding: 4px 7px; min-width: 28px; text-align: center; background: #ffffff12; margin: 0 0 0 auto }
+    .row.picked .letter { background: #20351615 }
+    .row .app { width: 30px; height: 30px }
+    .shelf .row { gap: 7px; padding: 10px; background-color: #ffffff0e }
+    .shelf .row:hover { background-color: #ffffff21 }
+    .shelf .name { font-size: 13px }
+    .shelf .letter { padding: 0; background: none; font-size: 14px }
+    #switcher.list { width: min(465px, 100%); --inset: 12px }
+    .list .switch-head { height: 54px }
+    .list .switch-foot { margin-top: 10px; min-height: 45px }
+    .list #keys { gap: 2px; max-height: max(200px, calc(100svh - var(--bar) - 200px)); overflow: auto; scrollbar-width: thin; padding: 2px }
+    .list .row { height: clamp(37px, calc((100svh - var(--bar) - 224px) / 10), 50px); padding-block: 0 }
+    .list .row:focus-visible { outline-offset: -2px }
+    .list .name { font-size: 14px }
+    .list .detail { font-size: 11.5px; margin: 0 }
+    .list .current-status { display: none }
+    .list .switch-foot .cluster .divider { display: none }
+    .cancel-search { white-space: nowrap; font-size: 13px; border-radius: 6px; padding: 6px }
+    #switcher[data-search] .letter { color: inherit; opacity: .58 }
+    .tip-button { background: none; font-size: inherit; font-weight: inherit; display: flex; align-items: center; gap: 7px; border-radius: 6px }
+    .tip-button:hover kbd { border-color: var(--lime); color: var(--lime) }
+    .retry { color: #ffc9b4 }
+    .now { width: min(480px, 100%); padding: 32px; text-align: center }
+    .now .app { width: 72px; height: 72px; margin: 8px auto 18px }
+    .now h2 { font-size: 26px; letter-spacing: -.6px; overflow-wrap: anywhere }
+    .now p { margin: 5px 0 24px; color: #c4cad3 }
+    .now .cta { margin: auto; height: 40px }
+    .now kbd { background: #111a1017; color: inherit; border-color: #111a1050 }
+    .overline { text-transform: uppercase; letter-spacing: 1.6px; font-weight: 600; font-size: 11px; color: var(--muted) }
+    .now .overline { display: block; margin-bottom: 20px }
+    .now .detail { margin: 20px 0 0; font-size: 13px }
+    dialog { width: min(530px, calc(100% - 28px)); padding: clamp(22px, 4vw, 32px); color: white; background: #21262f; max-height: 90svh; scrollbar-width: thin }
+    dialog::backdrop { background: #0e13218c; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px) }
+    dialog .round { position: absolute; top: 22px; right: 22px }
+    dialog h2 { font-size: 25px; letter-spacing: -.65px; margin: 0 24px 12px 0; line-height: 1.17 }
+    dialog h3 { margin: 18px 0 4px; font-size: 15px }
+    dialog p { color: #ced3dc; line-height: 1.5; text-wrap: pretty; margin: 8px 0 0 }
+    dialog .overline { color: var(--lime); margin: 0 0 12px }
+    dialog a { color: var(--lime); text-underline-offset: 3px }
+    dialog small { display: block; color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 18px }
+    dialog .cta { margin-top: 22px; height: 40px; padding: 0 18px }
+    .results { width: 100%; border-collapse: collapse; margin: 16px 0; font-variant-numeric: tabular-nums }
+    .results tr { border-bottom: 1px solid #ffffff1a }
+    .results td, .results th { text-align: right; padding: 11px 0 }
+    .results th { font-weight: 500; color: #bec4cf; font-size: 12px }
+    .results :is(th,td):first-child { text-align: left }
+    .results td:first-child { font-weight: 600 }
+    .result-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 21px }
+    .result-actions button { padding: 10px 15px; border-radius: 9px; margin: 0 }
+    #recall { text-align: center; padding: 8px 0 }
+    #recall .app { width: 58px; height: 58px; margin: 24px auto 14px }
+    #recall h2 { margin: 0 }
+    #recall .cta { margin-inline: auto }
+    #recall-score { color: var(--lime); font-weight: 600 }
+    body:has(#experiment[open] #recall:not([hidden])) main { visibility: hidden }
+    .trial { width: 100%; display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px; font-variant-numeric: tabular-nums }
+    .trial .cluster:first-child { grid-column: 2 }
+    .trial .cluster:last-child { justify-self: end }
+    .trial b { font-size: clamp(18px, 2.5vw, 24px); color: var(--lime); letter-spacing: -.3px }
+    .trial .overline { font-size: 12px }
+    .testing .switch-head { font-size: 14px; color: #d3d8e1; font-weight: 550 }
+    .testing .switch-foot { justify-content: center; margin-top: 8px; min-height: 40px }
+    .testing #stage { padding: 7px 0 }
+    .testing .list #keys { max-height: none; overflow: visible }
+    .testing .list .row { height: clamp(34px, calc((100svh - var(--bar) - 158px) / 10), 51px) }
+    @media (max-width: 999px) {
+      .brand small { display: none }
+      .bar { padding-inline: 16px }
+      .bar button { padding: 0 10px }
+    }
+    @media (max-width: 780px) {
+      .brand { font-size: 17px; gap: 7px }
+      .brand svg { width: 28px; height: 28px }
+      .bar button { font-size: 12px; padding: 0 9px }
+      .bar .segment button { height: 30px }
+      .bar .segment .ico, .research-label { display: none }
+      .bar .cluster { gap: 4px }
+      #switcher { --inset: 12px; --gap: 7px; --height: 100px }
+      .tips { gap: 13px; font-size: 12px }
+      main { padding-inline: 10px }
+    }
+    @media (max-width: 600px) {
+      :root { --bar: 102px; --radius: 20px }
+      .bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 8px 12px }
+      .bar .segment { grid-row: 2; grid-column: span 2 }
+      .segment button { flex: 1 }
+      .segment .ico, .bar .segment .ico, .research-label { display: block }
+      .bar button { height: 32px }
+      .tips { flex-wrap: wrap; justify-content: center; gap: 10px 17px; padding-bottom: 18px }
+      body.testing { --bar: 80px }
+      .testing .bar { display: flex }
+      .trial { display: flex; justify-content: space-between; gap: 4px }
+      .trial .cluster:first-child { flex-direction: column; align-items: start; gap: 3px }
+      .trial .cluster { font-size: 12px }
+      .trial .overline { font-size: 10px }
+      #switcher { --inset: 8px; --gap: 5px; --height: 100px }
+      main { padding-inline: 6px }
+      .switch-head { height: 53px }
+      .switch-foot { margin-top: 12px; min-height: 45px; font-size: 12px }
+    }
+    @container (max-width: 740px) {
+      .key { padding: 10px 10px 12px; border-radius: 12px }
+      .key .app { width: 33px; height: 33px }
+      .key .name { font-size: 13px }
+      .key .letter { font-size: 18px }
+      .shelf { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+      .switch-foot .current-status, .switch-foot .cluster .divider { display: none }
+    }
+    @container (max-width: 555px) {
+      .key { padding: 9px 5px 13px; border-radius: 10px; justify-content: flex-start; gap: 8px }
+      .key .app { width: 26px; height: 26px }
+      .key .name { font-size: 11px; overflow-wrap: anywhere; white-space: normal; line-height: 1.15; text-align: center }
+      .key .detail { display: none }
+      .key[aria-current=true]::after { content: ""; position: absolute; width: 5px; height: 5px; bottom: 6px; background: #a4d5ff; border-radius: 100%; left: calc(50% - 2px) }
+      .key .letter { font-size: 15px }
+      .ghost { font-size: 16px; padding: 8px; border-radius: 10px }
+      .select { font-size: 13px; gap: 4px }
+      .hand { font-size: 12px }
+      .switch-head .cluster { gap: 6px }
+      .divider { margin: 0 2px }
+      .search-button { font-size: 12px; gap: 4px }
+      .switch-foot .cluster { gap: 5px }
+      .switch-foot .arrow-lr { display: none }
+      .shelf .row { padding: 6px; gap: 6px }
+      .shelf .app { width: 22px; height: 22px }
+      .shelf .letter { font-size: 11px; min-width: 17px }
+      .shelf .name { font-size: 11px }
+      .shelf .detail { font-size: 10px }
+    }
+    @container (max-width: 435px) {
+      .search-button { font-size: 0; padding: 4px; gap: 0 }
+      .search-button kbd, .switch-foot .cluster .navigate { display: none }
+      .key .name { font-size: 10.5px }
+      .switch-foot .cluster kbd { display: none }
+      .switch-foot .cluster { font-size: 11px }
+      .round { width: 23px; height: 23px }
+      .list .switch-foot { gap: 6px }
+    }
+    @container (max-width: 355px) {
+      .select .ico:first-child, .switch-foot .cluster { display: none }
+      .key .app { width: 21px; height: 21px }
+      .key .letter { font-size: 13px }
+    }
+    @media (max-width: 380px) {
+      .bar .segment .ico, .research-label { display: none }
+      .tips { gap: 9px }
+      dialog { padding: 19px }
+    }
+    @media (max-width: 600px) and (max-height: 730px) {
+      #switcher { --height: 84px; --shelf-height: 85px }
+      .switch-head { height: 45px }
+      .switch-foot { min-height: 38px; margin-top: 8px }
+      .key { padding-block: 7px 10px; gap: 6px }
+      .tips { padding-block: 4px 12px }
+      .list #keys { max-height: max(180px, calc(100svh - var(--bar) - 212px)) }
+      .list .row { height: 33px }
+      .list .row .detail { display: none }
+      .list .row .app { width: 24px; height: 24px }
+      .list .switch-head, .testing .switch-head { height: 42px }
+      .list .switch-foot { margin-top: 6px; min-height: 37px }
+      .testing .list .row { height: clamp(31px, calc((100svh - var(--bar) - 140px) / 10), 43px) }
+      .testing .switch-foot { font-size: 11px }
+    }
+    @media (max-width: 600px) and (max-height: 620px) {
+      .tips { display: none }
+      .testing .bar { min-height: 58px }
+      body.testing { --bar: 58px }
+    }
+    @media (max-height: 700px) and (min-width: 601px) {
+      :root { --bar: 58px }
+      .bar { padding-block: 5px }
+      #switcher { --height: 95px; --gap: 7px }
+      .key { padding-block: 9px 11px }
+      .key .app { width: 32px; height: 32px }
+      .tips { padding-block: 4px 12px }
+      .switch-head { height: 53px }
+      .switch-foot { margin-top: 12px; min-height: 42px }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="landscape" width="2160" height="1350" aria-hidden="true"></canvas>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="keyboard" viewBox="0 0 24 24">
+        <rect x="1.5" y="5" width="21" height="14" rx="3"/>
+        <path d="M5 9h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M5 12.2h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M8 15.5h8"/>
+      </symbol>
+      <symbol id="fixed" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.4M3 12h.4M3 18h.4"/></symbol>
+      <symbol id="recent" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .8 8M12 7v5l3 2"/></symbol>
+      <symbol id="timer" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M10 2h4M12 2v3m6 3 2-2m-8 8 3.2-3.5"/></symbol>
+      <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+      <symbol id="windows" viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="13" rx="2.5"/><path d="M7 4h11.5A2.5 2.5 0 0 1 21 6.5V16M3 11h14"/></symbol>
+      <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7" stroke-width="2.5"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" stroke-width="2.1"/></symbol>
+      <symbol id="enter" viewBox="0 0 24 24"><path d="M20 5v10H4m5 5-5-5 5-5" stroke-width="2.2"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-8-8 8 8-8 8" stroke-width="2.1"/></symbol>
+      <symbol id="shift" viewBox="0 0 24 24"><path d="m2 13 10-10 10 10h-6v8H8v-8Z"/></symbol>
+
+      <!-- Small vector application cues for the simulated workspace. -->
+      <linearGradient id="paper" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e7e9f1"/></linearGradient>
+      <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#53dcff"/><stop offset="1" stop-color="#047dff"/></linearGradient>
+      <linearGradient id="mail-blue" x2="0" y2="1"><stop stop-color="#0362fe"/><stop offset="1" stop-color="#56d4ff"/></linearGradient>
+      <linearGradient id="gold" x2="0" y2="1"><stop stop-color="#ffd230"/><stop offset="1" stop-color="#ffbc0a"/></linearGradient>
+      <linearGradient id="dark" x2="0" y2="1"><stop stop-color="#343438"/><stop offset="1" stop-color="#08080a"/></linearGradient>
+      <linearGradient id="silver" x2="0.5" y2="1"><stop stop-color="#f6f7fa"/><stop offset="1" stop-color="#9296a0"/></linearGradient>
+      <rect id="base" width="64" height="64" rx="15"/>
+      <symbol id="figma" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#dark)"/>
+        <path fill="#f24e1e" d="M32 9h-8a7.7 7.7 0 1 0 0 15.4h8Z"/>
+        <path fill="#ff7663" d="M32 9h8a7.7 7.7 0 1 1 0 15.4h-8Z"/>
+        <path fill="#a259ff" d="M32 24.3h-8a7.7 7.7 0 1 0 0 15.4h8Z"/>
+        <circle fill="#1abeff" cx="39.8" cy="32" r="7.75"/>
+        <path fill="#0acf83" d="M32 39.6h-8a7.7 7.7 0 1 0 8 7.7Z"/>
+      </symbol>
+      <symbol id="editor" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#paper)"/>
+        <path fill="#0065a9" d="m7 22 6-5 29 22V10l12 5v34l-12 5Z"/>
+        <path fill="#007acc" d="m7 42 6 5 29-22v29l12-5V15L42 10Z"/>
+        <path fill="#1f9cf3" d="m42 10 12 5v34l-12 5Z"/>
+      </symbol>
+      <symbol id="mail" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#mail-blue)"/>
+        <rect x="8" y="15" width="48" height="34" fill="white" rx="4"/>
+        <path d="m8 17 20 17q4 4 8 0l20-17M8 47l16-16m16 0 16 16" stroke="#349bfc" stroke-width="1.8" fill="none"/>
+      </symbol>
+      <symbol id="safari" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#paper)"/>
+        <circle cx="32" cy="32" r="27.5" fill="url(#sky)"/>
+        <circle cx="32" cy="32" r="24.8" stroke="white" stroke-width="3" stroke-dasharray=".84 2.406" fill="none"/>
+        <circle cx="32" cy="32" r="22.8" stroke="white" stroke-width="3.5" stroke-dasharray=".84 5.129" fill="none"/>
+        <path fill="white" d="m12 52 16-24 8 8Z"/><path fill="#f33730" d="M52 12 28 28l8 8Z"/>
+        <path fill="#001128" opacity=".17" d="m12 52 40-40-16 24Z"/>
+      </symbol>
+      <symbol id="chrome" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#paper)"/>
+        <path fill="#ef4438" d="M9 18a27 27 0 0 1 46.5 1H32L20 39Z"/>
+        <path fill="#1ea362" d="M9 18a27 27 0 0 0 23 41l12-21H21Z"/>
+        <path fill="#ffbf13" d="M55.5 19A27 27 0 0 1 32 59l12-21-12-19Z"/>
+        <circle cx="32" cy="32" r="12" fill="url(#mail-blue)" stroke="#fff" stroke-width="2.5"/>
+      </symbol>
+      <symbol id="terminal" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#silver)"/><rect x="2.2" y="2.2" width="59.6" height="59.6" rx="13" fill="url(#dark)"/>
+        <path d="m12 16 11 10-11 10m15 1h16" stroke="white" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+      </symbol>
+      <symbol id="slack" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#paper)"/>
+        <path id="petal" fill="#35c5f0" d="M30 25a5 5 0 0 0-5-5H14a5 5 0 0 0 0 10h11a5 5 0 0 0 5-5M30 18h-5a5 5 0 1 1 5-5Z"/>
+        <path fill="#2eb67d" d="M39 30a5 5 0 0 0 5-5V14a5 5 0 0 0-10 0v11a5 5 0 0 0 5 5M46 30v-5a5 5 0 1 1 5 5Z"/>
+        <path fill="#ebb02e" d="M34 39a5 5 0 0 0 5 5h11a5 5 0 0 0 0-10H39a5 5 0 0 0-5 5M34 46h5a5 5 0 1 1-5 5Z"/>
+        <path fill="#e01e5a" d="M25 34a5 5 0 0 0-5 5v11a5 5 0 0 0 10 0V39a5 5 0 0 0-5-5M18 34v5a5 5 0 1 1-5-5Z"/>
+      </symbol>
+      <symbol id="notes" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#paper)"/>
+        <path d="M0 17V15Q0 0 15 0h34Q64 0 64 15v2Z" fill="url(#gold)"/>
+        <path d="M0 20h64" stroke="#bbb" stroke-dasharray="2 2"/>
+        <path d="M0 29h64M0 39h64M0 49h64" stroke="#c1c3c6"/>
+      </symbol>
+      <symbol id="finder" viewBox="0 0 64 64">
+        <use href="#base" fill="url(#sky)"/>
+        <path d="M35 0h14Q64 0 64 15v34q0 15-15 15H36q-5-10-4-25h-9Q24 16 35 0" fill="#e1f4ff"/>
+        <path d="M15 15v7m33-7v7M9 40q22 18 46 0" fill="none" stroke="#102443" stroke-width="3.1" stroke-linecap="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="bar">
+    <h1 class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#dcf89a"/>
+        <path fill="#19242c" d="M15.3 5.2h4.2l-1.6 6h6.3l-.9 3.3H17l-2.1 7.6q-.6 2 2 2h4l-.9 3.3h-4q-6.7 0-5-6l1.9-6.9H8l.9-3.3h4.8Z"/></svg>
+      tabnax <small>Switcher lab</small>
+    </h1>
+    <nav class="segment" aria-label="Layout">
+      <button data-layout="map" aria-pressed="true"><svg aria-hidden="true" class="ico"><use href="#keyboard"/></svg>Key map</button>
+      <button data-layout="fixed" aria-pressed="false"><svg aria-hidden="true" class="ico"><use href="#fixed"/></svg>Fixed list</button>
+      <button data-layout="recent" aria-pressed="false"><svg aria-hidden="true" class="ico"><use href="#recent"/></svg>Recent list</button>
+    </nav>
+    <div class="cluster">
+      <button id="research" aria-label="Research"><svg aria-hidden="true" class="ico"><use href="#book"/></svg><span class="research-label">Research</span></button>
+      <button class="cta" id="compare"><svg aria-hidden="true" class="ico"><use href="#timer"/></svg>Speed test</button>
+    </div>
+    <div class="trial" hidden>
+      <div class="cluster" aria-live="polite" aria-atomic="true"><span class="overline">Switch to</span><b id="cue"></b></div>
+      <div class="cluster"><span id="step"></span><button id="stop">End test</button></div>
+    </div>
+  </header>
+
+  <main>
+    <div id="stage" tabindex="-1">
+      <section id="switcher" class="glass" aria-label="Window switcher">
+        <div class="switch-head">
+          <div class="cluster" id="options">
+            <label class="select">
+              <svg aria-hidden="true" class="ico"><use href="#windows"/></svg>
+              <span id="quantity">10 windows</span>
+              <svg aria-hidden="true" class="ico chevron"><use href="#chevron"/></svg>
+              <select id="count" aria-label="Number of sample windows">
+                <option value="6">6 windows</option><option value="10" selected>10 windows</option><option value="14">14 windows</option>
+              </select>
+            </label>
+            <span class="divider"></span>
+            <label class="select hand">
+              <span id="hand-label">Right hand</span>
+              <svg aria-hidden="true" class="ico chevron"><use href="#chevron"/></svg>
+              <select id="hand" aria-label="Keyboard hand"><option value="right">Right hand</option><option value="left">Left hand</option></select>
+            </label>
+          </div>
+          <div class="cluster" id="tools">
+            <button class="search-button" aria-label="Search">
+              <svg aria-hidden="true" class="ico"><use href="#search"/></svg>Search <kbd>/</kbd>
+            </button>
+            <button class="round" id="dismiss" aria-label="Close switcher"><svg aria-hidden="true" class="ico"><use href="#close"/></svg></button>
+          </div>
+          <div class="search-box" hidden>
+            <svg aria-hidden="true" class="ico"><use href="#search"/></svg>
+            <input id="query" type="text" spellcheck="false" autocomplete="off" placeholder="Find a window or app" aria-label="Find a window or app">
+            <span id="match-count" role="status"></span>
+          </div>
+          <button class="cancel-search" hidden>Cancel</button>
+          <span id="test-name" hidden></span>
+        </div>
+        <div id="keys"></div>
+        <div class="switch-foot">
+          <button class="status" id="choose"></button>
+          <div class="cluster" id="key-guide"></div>
+          <span id="feedback" aria-live="polite" hidden></span>
+        </div>
+      </section>
+      <section class="glass now" hidden aria-label="Simulated desktop">
+        <span class="overline">Active window</span>
+        <div id="active"></div>
+        <button class="cta" id="reopen"><kbd>Space</kbd> Open switcher</button>
+        <p class="detail">These sample windows stay inside this page.</p>
+      </section>
+    </div>
+    <div class="tips">
+      <span id="primary-tip">Press a letter or click a window</span>
+      <button class="tip-button" id="toggle"><kbd>Space</kbd><span>Toggle switcher</span></button>
+      <span id="hold-tip"><kbd>Shift</kbd> Tap to return · Hold to choose</span>
+    </div>
+    <p class="sr-only" id="announcement" role="status"></p>
+  </main>
+
+  <dialog id="science" aria-labelledby="question">
+    <button class="round" aria-label="Close research" data-close><svg aria-hidden="true" class="ico"><use href="#close"/></svg></button>
+    <p class="overline">Research</p>
+    <h2 id="question">Can your fingers learn the layout?</h2>
+    <p>Try switching between the editor, preview and server logs. Their keys sit side by side. Once you know the keys, hold Shift and type one before the panel appears.</p>
+    <h3>Keep a window in one place</h3>
+    <p>In a controlled icon task, fixed locations beat a grid that reordered by recent use. For a fairer comparison here, the fixed list also keeps positions stable.
+      <a href="https://dl.ifip.org/db/conf/interact/interact2009-2/TakCHAGS09.pdf#page=9" target="_blank" rel="noopener noreferrer">Tak et al., 2009</a></p>
+    <h3>Show the physical key</h3>
+    <p>In a shortcut study, people who saw a keyboard map recalled a median of 10 commands at follow-up, compared with 5.5 for the menu group. Overall speed showed no significant difference.
+      <a href="https://gregdeon.com/files/lewis-2020-CHI-keymap.pdf#page=6" target="_blank" rel="noopener noreferrer">Lewis et al., 2020</a></p>
+    <h3>Keep a fast way back</h3>
+    <p>Keyboard cycling worked particularly well for the previous window. Farther targets took more work. Tap Shift here to return without seeing a list.
+      <a href="https://dl.ifip.org/db/conf/interact/interact2011-1/TakSGC11.pdf#page=14" target="_blank" rel="noopener noreferrer">Tak et al., 2011</a></p>
+    <small>Shift stands in for the native shortcut. This experiment uses sample windows and physical QWERTY positions. It cannot establish a productivity gain on your Mac.</small>
+    <button class="cta" data-close>Try the switcher</button>
+  </dialog>
+  <dialog id="experiment" aria-labelledby="test-heading">
+    <button class="round" aria-label="Close test" data-close><svg aria-hidden="true" class="ico"><use href="#close"/></svg></button>
+    <div id="instructions">
+      <p class="overline">Speed test</p>
+      <h2 id="test-heading">Which layout works for you?</h2>
+      <p>Find the title at the top and press its letter or click the window. Stick to one input method. If you miss, keep going until you get it right.</p>
+      <h3>24 choices across three layouts</h3>
+      <p>Each layout gets the same ten windows, letters and prompts in each pass. The second pass reverses the layout order. Quick return and search are off.</p>
+      <small>We measure each prompt until the correct choice and count first-choice misses. Results stay on this page.</small>
+      <button class="cta" id="start">Start test</button>
+    </div>
+    <section id="results" hidden></section>
+    <section id="recall" hidden>
+      <div id="recall-target" aria-live="polite"></div>
+      <p>Press its letter from memory.</p>
+      <button class="cta" id="skip">Skip this window</button>
+    </section>
+  </dialog>
+  <script>
+    (() => {
+      "use strict";
+      const $ = selector => document.querySelector(selector);
+      const $$ = selector => [...document.querySelectorAll(selector)];
+      const icon = name => `<svg class="ico" aria-hidden="true"><use href="#${name}"/></svg>`;
+      const logo = id => `<svg class="app" aria-hidden="true"><use href="#${windows[id].symbol}"/></svg>`;
+      const layouts = { map: "Key map", fixed: "Fixed list", recent: "Recent list" };
+      // Each position in the sample has one identity, carried across all three views.
+      const windows = [
+        ["App.tsx", "VS Code", "editor"],
+        ["Live preview", "Chrome", "chrome"],
+        ["Server logs", "Terminal", "terminal"],
+        ["UI kit", "Figma", "figma"],
+        ["Inbox", "Mail", "mail"],
+        ["API docs", "Safari", "safari"],
+        ["Launch notes", "Notes", "notes"],
+        ["Media assets", "Finder", "finder"],
+        ["#product", "Slack", "slack"],
+        ["Pull requests", "Safari", "safari"],
+        ["Settings.tsx", "VS Code", "editor"],
+        ["Release plan", "Notes", "notes"],
+        ["Staging", "Chrome", "chrome"],
+        ["Downloads", "Finder", "finder"]
+      ].map(([title, app, symbol], id) => ({ id, title, app, symbol }));
+      // Relative x is in key widths. The inactive neighbors make the stagger visible.
+      const presets = {
+        right: {
+          letters: "JKLUIONMHP",
+          rows: [
+            [.875, "UIOP", [[-.125, "Y", "left"]]],
+            [.125, "HJKL", [[4.125, ";", "right"]]],
+            [.625, "NM", [[-.375, "B", "left"], [2.625, ","], [3.625, ".", "dim"]]]
+          ]
+        },
+        left: {
+          letters: "ASDFWERCGQ",
+          rows: [
+            [0, "QWER", [[4, "T", "right"]]],
+            [.25, "ASDFG", []],
+            [2.75, "C", [[.75, "Z", "left"], [1.75, "X"], [3.75, "V", "right"]]]
+          ]
+        }
+      };
+      const sampleOrder = [0, 1, 8, 2, 5, 6, 9, 3, 7, 4, 10, 11, 12, 13];
+      let history = [...sampleOrder];
+      let layout = "map";
+      let count = 10;
+      let hand = "right";
+      let selected = 1;
+      let prefix = false;
+      let search = false;
+      let hold = null;
+      let test = null;
+      const panel = $("#switcher");
+      const keys = $("#keys");
+      const query = $("#query");
+      const stage = $("#stage");
+      const address = id => (id >= 10 ? "Z" : "") + presets[hand].letters[id % 10];
+      const current = () => history.find(id => id < count);
+      const previous = () => history.find(id => id < count && id !== current());
+      const speak = message => { $("#announcement").textContent = message };
+      const label = id => `<span class="label"><span class="name">${windows[id].title}</span><span class="detail">${windows[id].app}</span></span>`;
+      const matches = id => {
+        if (prefix) return id >= 10;
+        if (!search) return true;
+        const text = (windows[id].title + " " + windows[id].app).toLowerCase();
+        return query.value.toLowerCase().trim().split(/\s+/).every(word => text.includes(word));
+      };
+      function target(id, tile = false) {
+        const { title, app } = windows[id];
+        const code = address(id);
+        const here = id === current();
+        const active = matches(id);
+        const bump = tile && (code === "J" || code === "F");
+        const letter = `<span class="letter${bump ? " bump" : ""}">${code}</span>`;
+        return `<button type="button" class="${tile ? "key" : "row"}${active ? "" : " off"}" data-id="${id}"
+          aria-label="${title}, ${app}, ${code}${here ? ", current" : ""}" aria-current="${here}" ${active ? "" : "disabled"}>
+          ${tile ? `<span class="face">${logo(id)}${letter}</span>${label(id)}` : logo(id) + label(id) + letter}
+        </button>`;
+      }
+      function mapRow([start, letters, neighbors]) {
+        const ghosts = neighbors.map(([x, symbol, fade = ""]) =>
+          `<span class="ghost ${fade}" style="--x:${x}">${symbol}</span>`).join("");
+        const tiles = [...letters].map(key => {
+          const id = presets[hand].letters.indexOf(key);
+          return id < count ? target(id, true) :
+            `<span class="key unavailable" aria-hidden="true"><span class="face"><span></span><span class="letter">${key}</span></span></span>`;
+        });
+        return `<div class="key-row" style="--start:${start}">
+          <div class="ghosts" aria-hidden="true"><div class="ghosts-inner">${ghosts}</div></div>${tiles.join("")}</div>`;
+      }
+      const choices = () => $$("#keys button:enabled");
+      function showSelection() {
+        for (const button of keys.querySelectorAll("button")) {
+          button.classList.toggle("picked", Number(button.dataset.id) === selected);
+        }
+        if (test) return;
+        const button = $("#choose");
+        button.disabled = selected == null;
+        if (selected == null) {
+          button.textContent = "No matching windows";
+          return;
+        }
+        const verb = !search && selected === previous() ? "Back to" : "Switch to";
+        button.innerHTML = `<kbd>${icon("enter")}</kbd><span class="truncate">${verb} <strong>${windows[selected].title}</strong></span>`;
+        if (layout !== "map") {
+          const item = keys.querySelector(".picked");
+          if (item.offsetTop < keys.scrollTop) keys.scrollTop = item.offsetTop;
+          if (item.offsetTop + item.offsetHeight > keys.scrollTop + keys.clientHeight)
+            keys.scrollTop = item.offsetTop + item.offsetHeight - keys.clientHeight;
+        }
+      }
+      function showTips() {
+        $("#primary-tip").textContent = search ? "Type a title or app" : "Press a letter or click a window";
+        $("#toggle").innerHTML = search ? "<kbd>Esc</kbd> Leave search" : "<kbd>Space</kbd> Toggle switcher";
+        $("#hold-tip").innerHTML = search ? "<kbd>Enter</kbd> Switch to match" : "<kbd>Shift</kbd> Tap to return · Hold to choose";
+      }
+      function draw() {
+        const map = layout === "map";
+        panel.classList.toggle("list", !map);
+        keys.classList.toggle("left-hand", hand === "left");
+        panel.toggleAttribute("data-search", search);
+        $("#quantity").textContent = count + " windows";
+        $("#hand-label").textContent = hand === "right" ? "Right hand" : "Left hand";
+        $("#options").hidden = $("#tools").hidden = search || !!test;
+        $(".search-box").hidden = $(".cancel-search").hidden = !search;
+        $("#test-name").hidden = $("#feedback").hidden = !test;
+        $("#choose").hidden = $("#key-guide").hidden = !!test;
+        if (test) $("#test-name").textContent = layouts[layout];
+        for (const tab of $$("[data-layout]")) tab.setAttribute("aria-pressed", tab.dataset.layout === layout);
+        const ids = layout === "recent" ? history.filter(id => id < count) : windows.slice(0, count).map(w => w.id);
+        keys.innerHTML = map
+          ? presets[hand].rows.map(mapRow).join("") + (count > 10
+            ? `<div class="shelf">${ids.slice(10).map(id => target(id)).join("")}</div>` : "")
+          : ids.map(id => target(id)).join("");
+        if (prefix || search) selected = choices().length ? Number(choices()[0].dataset.id) : null;
+        if (search) $("#match-count").textContent = `${choices().length} of ${count}`;
+        const arrows = [[180, "arrow-lr"], [-90, ""], [90, ""], [0, "arrow-lr"]].map(([deg, cls]) =>
+          `<kbd class="${cls}"><svg class="ico" style="transform:rotate(${deg}deg)" aria-hidden="true"><use href="#arrow"/></svg></kbd>`).join("");
+        $("#key-guide").innerHTML = prefix
+          ? "<kbd>Z</kbd> Choose a second letter · Esc to reset"
+          : `<span class="current-status cluster"><span class="current-dot"></span>Current</span><span class="divider"></span>${arrows}<span class="navigate">Navigate</span>`;
+        showSelection();
+      }
+      function clearHold() {
+        if (hold) clearTimeout(hold.timer);
+        hold = null;
+      }
+      function resetInput() {
+        clearHold();
+        search = prefix = false;
+        query.value = "";
+      }
+      function showPanel(peeking = false) {
+        if (peeking) clearTimeout(hold.timer);
+        else resetInput();
+        panel.hidden = false;
+        $(".now").hidden = true;
+        selected = previous();
+        keys.scrollTop = 0;
+        showTips();
+        draw();
+        stage.focus({ preventScroll: true });
+        speak(`${layouts[layout]}, ${count} windows. Return to ${windows[selected].title} with Enter.`);
+      }
+      function hidePanel() {
+        resetInput();
+        showTips();
+        panel.hidden = true;
+        const id = current();
+        $(".now").hidden = false;
+        $("#active").innerHTML = `${logo(id)}<h2>${windows[id].title}</h2><p>${windows[id].app} · ${address(id)}</p>`;
+        $("#primary-tip").textContent = "Shift + letter to jump directly";
+        stage.focus({ preventScroll: true });
+        speak(`Active window, ${windows[id].title}. Space opens the switcher.`);
+      }
+      function commit(id, method = "letter") {
+        if (id == null || id >= count || !matches(id)) return;
+        if (test) return record(id, method);
+        history = [id, ...history.filter(value => value !== id)];
+        hidePanel();
+      }
+      function enterSearch() {
+        resetInput();
+        search = true;
+        showTips();
+        draw();
+        query.focus();
+      }
+      function back() {
+        if (search || prefix) showPanel();
+        else hidePanel();
+      }
+      function toggle() {
+        if (panel.hidden || search) showPanel();
+        else hidePanel();
+      }
+      function navigate(key) {
+        const available = choices();
+        if (!available.length) return;
+        const start = available.findIndex(el => Number(el.dataset.id) === selected);
+        const delta = ["ArrowLeft", "ArrowUp"].includes(key) ? -1 : 1;
+        let next = available[(start + delta + available.length) % available.length];
+        if (layout === "map" && !search && (key === "ArrowUp" || key === "ArrowDown")) {
+          // Follow the nearest key on the next occupied row, including the overflow strip.
+          const center = el => {
+            const box = el.getBoundingClientRect();
+            return { x: box.x + box.width / 2, y: Math.round(box.y) };
+          };
+          const from = center(available[start]);
+          const score = el => {
+            const to = center(el);
+            const distance = delta * (to.y - from.y);
+            return (distance > 0 ? distance : distance + 5000) * 10000 + Math.abs(to.x - from.x);
+          };
+          const otherRows = available.filter(el => center(el).y !== from.y);
+          if (otherRows.length) next = otherRows.reduce((best, el) => score(el) < score(best) ? el : best);
+        }
+        selected = Number(next.dataset.id);
+        if (keys.contains(document.activeElement)) next.focus({ preventScroll: true });
+        showSelection();
+        speak(`${windows[selected].title}, ${address(selected)}`);
+      }
+
+      for (const tab of $$("[data-layout]")) tab.onclick = () => {
+        layout = tab.dataset.layout;
+        showPanel();
+      };
+      $("#hand").onchange = e => { hand = e.target.value; showPanel() };
+      $("#count").onchange = e => { count = Number(e.target.value); showPanel() };
+      $("#choose").onclick = () => commit(selected);
+      $("#dismiss").onclick = hidePanel;
+      $("#toggle").onclick = toggle;
+      $("#reopen").onclick = () => showPanel();
+      $(".search-button").onclick = enterSearch;
+      $(".cancel-search").onclick = () => showPanel();
+      query.oninput = draw;
+      keys.onclick = e => {
+        const button = e.target.closest("button:enabled");
+        if (button) commit(Number(button.dataset.id), "click");
+      };
+      keys.onfocusin = e => {
+        if (!test && e.target.matches("button:focus-visible")) {
+          selected = Number(e.target.dataset.id);
+          showSelection();
+        }
+      };
+      function openDialog(dialog) {
+        clearHold();
+        // Native dialog close restores this focus before the next keydown.
+        (search ? query : stage).focus({ preventScroll: true });
+        dialog.showModal();
+      }
+      $("#research").onclick = () => openDialog($("#science"));
+      for (const button of $$("[data-close]")) button.onclick = () => button.closest("dialog").close();
+
+      // The demo uses Shift in place of a global macOS shortcut. Input is live even
+      // before a held shortcut draws the panel. Search, Escape and blur disarm release.
+      document.addEventListener("keydown", e => {
+        if ($("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) {
+          clearHold();
+          return;
+        }
+        const key = e.key;
+        const code = /^Key[A-Z]$/.test(e.code) ? e.code.slice(-1) : "";
+        if (e.target.matches("select")) return;
+        if (key === "Tab") { clearHold(); return }
+        if (key === "Escape") {
+          e.preventDefault();
+          if (!e.repeat) test ? finishTest(false) : back();
+          return;
+        }
+        if (e.target.matches("button") && (key === "Enter" || key === " ")) return;
+        if (test) {
+          if (code && !e.repeat) {
+            e.preventDefault();
+            record(presets[hand].letters.indexOf(code), "letter");
+          }
+          return;
+        }
+        if (e.target === query && !["ArrowDown", "ArrowUp", "Enter"].includes(key)) return;
+        if (e.repeat && !key.startsWith("Arrow")) { e.preventDefault(); return }
+        if (key === "Shift") {
+          if (!hold && !search && !prefix && (panel.hidden || e.target === stage || e.target === document.body)) {
+            hold = { key: e.code, armed: true, timer: null };
+            if (panel.hidden) hold.timer = setTimeout(() => showPanel(true), 220);
+          }
+          return;
+        }
+        if (key === " ") {
+          e.preventDefault();
+          toggle();
+          return;
+        }
+        if (panel.hidden && !hold) return;
+        if (key === "/" || e.code === "Slash") {
+          if (!search) {
+            e.preventDefault();
+            if (panel.hidden) showPanel();
+            enterSearch();
+          }
+        } else if (key === "Backspace" && prefix) {
+          e.preventDefault();
+          showPanel();
+        } else if (key.startsWith("Arrow")) {
+          e.preventDefault();
+          if (panel.hidden) showPanel(true);
+          navigate(key);
+        } else if (key === "Enter") {
+          e.preventDefault();
+          commit(panel.hidden ? previous() : selected);
+        } else if (code && !search) {
+          e.preventDefault();
+          const id = windows.findIndex(w => w.id < count && address(w.id) === (prefix ? "Z" : "") + code);
+          if (id >= 0) return commit(id);
+          if (hold) hold.armed = false;
+          if (panel.hidden) { clearTimeout(hold.timer); showPanel(true) }
+          if (code === "Z" && count > 10 && !prefix) {
+            prefix = true;
+            draw();
+          } else {
+            $("#key-guide").textContent = `No window on ${prefix ? "Z" : ""}${code} · Try another key`;
+            speak($("#key-guide").textContent);
+          }
+        }
+      });
+      window.addEventListener("keyup", e => {
+        if (!hold || e.code !== hold.key) return;
+        const armed = hold.armed;
+        clearHold();
+        if (armed) commit(panel.hidden ? previous() : selected);
+      });
+      window.addEventListener("blur", clearHold);
+
+      // Each layout gets the same cues per pass, shuffled to discourage simply
+      // repeating a key sequence. Each block starts from the same focus history.
+      function shuffled(values) {
+        const a = [...values];
+        for (let i = a.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [a[i], a[j]] = [a[j], a[i]];
+        }
+        return a;
+      }
+      const experiment = $("#experiment");
+      $("#compare").onclick = () => {
+        $("#instructions").hidden = false;
+        $("#results").hidden = $("#recall").hidden = true;
+        experiment.setAttribute("aria-labelledby", "test-heading");
+        openDialog(experiment);
+        $("#start").focus();
+      };
+      $("#start").onclick = () => {
+        experiment.close();
+        resetInput();
+        const order = shuffled(Object.keys(layouts));
+        const cues = shuffled([0, 1, 2, 3, 4, 5, 6, 9]);
+        const rounds = [];
+        [...order, ...[...order].reverse()].forEach((mode, i) => {
+          const targets = i < 3 ? cues.slice(0, 4) : cues.slice(4);
+          const block = shuffled(targets);
+          if (block[0] === rounds.at(-1)?.id) block.reverse();
+          block.forEach((id, index) => rounds.push({ mode, id, first: index === 0 }));
+        });
+        test = { saved: { history, layout, count }, rounds, scores: [], input: new Set() };
+        count = 10;
+        panel.hidden = false;
+        $(".now").hidden = true;
+        setTesting(true);
+        nextPrompt();
+      };
+      function setTesting(enabled) {
+        document.body.classList.toggle("testing", enabled);
+        for (const el of $$(".bar > :not(.trial), .tips")) el.hidden = enabled;
+        $(".trial").hidden = !enabled;
+      }
+      function nextPrompt() {
+        const index = test.scores.length;
+        const round = test.rounds[index];
+        if (round.first) history = [7, 8, 0, 1, 6, 3, 5, 2, 4, 9];
+        selected = null;
+        layout = round.mode;
+        test.missed = false;
+        $("#cue").textContent = windows[round.id].title;
+        $("#step").textContent = `${index + 1} / ${test.rounds.length}`;
+        $("#feedback").className = "";
+        $("#feedback").textContent = "Press a letter or click the matching window";
+        stage.focus({ preventScroll: true });
+        draw();
+        test.start = performance.now();
+      }
+      function record(id, method) {
+        const round = test.rounds[test.scores.length];
+        test.input.add(method);
+        if (id !== round.id) {
+          test.missed = true;
+          $("#feedback").className = "retry";
+          $("#feedback").textContent = `Try again · Find ${windows[round.id].title}`;
+          return;
+        }
+        test.scores.push({ mode: round.mode, ms: performance.now() - test.start, missed: test.missed });
+        history = [id, ...history.filter(value => value !== id)];
+        if (test.scores.length === test.rounds.length) finishTest(true);
+        else nextPrompt();
+      }
+      $("#stop").onclick = () => finishTest(false);
+      function finishTest(completed) {
+        const { saved, scores, input, rounds } = test;
+        test = null;
+        ({ history, layout, count } = saved);
+        setTesting(false);
+        showPanel();
+        if (!completed) return;
+        const rows = Object.entries(layouts).map(([mode, name]) => {
+          const choices = scores.filter(r => r.mode === mode).sort((a, b) => a.ms - b.ms);
+          const median = Math.round((choices[3].ms + choices[4].ms) / 2);
+          return `<tr><td>${name}</td><td>${median} ms</td><td>${choices.filter(r => r.missed).length} / 8</td></tr>`;
+        });
+        $("#instructions").hidden = true;
+        $("#results").hidden = false;
+        $("#results").innerHTML = `<p class="overline">24 choices · ${hand} hand</p>
+          <h2 id="score-title">Your switching results</h2>
+          <table class="results"><thead><tr><th>Layout</th><th>Median</th><th>First misses</th></tr></thead>
+          <tbody>${rows.join("")}</tbody></table>
+          <p>Each time includes reading the title and correcting mistakes. Compare the key map with the fixed list first. If both beat the recent list, stable positions may be enough.</p>
+          <small>${input.size > 1 ? "You mixed clicks and keys, which can affect the comparison. " : ""}This short test shares shortcuts across layouts. Practice carries over. Repeat it with the same input method before drawing conclusions.</small>
+          <div id="retention"></div>
+          <div class="result-actions"><button class="cta" id="check-recall">Check recall</button>
+          <button id="done">Back to switcher</button></div>`;
+        $("#check-recall").onclick = () => checkRecall([...new Set(rounds.map(r => r.id))]);
+        $("#done").onclick = () => experiment.close();
+        experiment.setAttribute("aria-labelledby", "score-title");
+        experiment.showModal();
+        $("#check-recall").focus();
+      }
+
+      // Recall is shared across layouts. Scoring it per layout would attribute
+      // learning from the other two views to the last one shown.
+      function checkRecall(ids) {
+        const prompts = shuffled(ids);
+        const missed = [];
+        $("#results").hidden = true;
+        $("#recall").hidden = false;
+        experiment.setAttribute("aria-labelledby", "recall-heading");
+        function ask() {
+          const id = prompts.at(-1);
+          $("#recall-target").innerHTML = `<p class="overline">Recall · ${ids.length - prompts.length + 1} / ${ids.length}</p>
+            ${logo(id)}<h2 id="recall-heading">${windows[id].title}</h2>`;
+          $("#skip").focus();
+        }
+        function answer(letter) {
+          const id = prompts.pop();
+          if (letter !== address(id)) missed.push(id);
+          if (prompts.length) return ask();
+          experiment.onkeydown = null;
+          $("#recall").hidden = true;
+          $("#results").hidden = false;
+          experiment.setAttribute("aria-labelledby", "score-title");
+          $("#check-recall").hidden = true;
+          const review = missed.map(i => `${windows[i].title} <kbd>${address(i)}</kbd>`).join(" · ");
+          $("#retention").innerHTML = `<h3 id="recall-score">${ids.length - missed.length} / ${ids.length} keys recalled across all layouts</h3>
+            ${review ? "<p>Review " + review + "</p>" : ""}`;
+          $("#done").focus();
+        }
+        experiment.onkeydown = e => {
+          if (!e.metaKey && !e.altKey && !e.ctrlKey && !e.repeat && /^Key[A-Z]$/.test(e.code)) {
+            e.preventDefault();
+            answer(e.code.slice(-1));
+          }
+        };
+        $("#skip").onclick = () => answer(null);
+        ask();
+      }
+      experiment.addEventListener("close", () => { experiment.onkeydown = null });
+
+      showPanel();
+    })();
+  </script>
+  <script>
+    // A static, seeded desktop background. No external files or screen capture.
+    (() => {
+      const canvas = document.querySelector("#landscape");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      let seed = 41;
+      function random() {
+        seed = (1664525 * seed + 1013904223) >>> 0;
+        return seed / 4294967296;
+      }
+      function gradient(top, bottom, stops) {
+        const g = ctx.createLinearGradient(0, top, 0, bottom);
+        for (const [at, color] of stops) g.addColorStop(at, color);
+        return g;
+      }
+      function glow(x, y, radius, from, to) {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        g.addColorStop(0, from);
+        g.addColorStop(1, to);
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.fillStyle = gradient(0, h, [[0, "#344b7d"], [.25, "#9086ba"], [.39, "#dfa2a7"], [.51, "#f9bc96"], [.67, "#9481a9"], [1, "#304a69"]]);
+      ctx.fillRect(0, 0, w, h);
+      glow(1730, 648, 1080, "#ffd89e", "#ffa5b600");
+      for (let i = 0; i < 260; i++) {
+        ctx.fillStyle = "rgba(255,255,255," + random() * .52 + ")";
+        const r = random() * 1.9;
+        ctx.fillRect(random() * w, random() * 330, r, r);
+      }
+      // Narrow bands of backlit haze.
+      ctx.save();
+      ctx.scale(1, .075);
+      for (let i = 0; i < 94; i++) {
+        const x = random() * w, y = 260 + random() * 410;
+        const radius = 120 + random() * 440;
+        const g = ctx.createRadialGradient(x, y / .075, 0, x, y / .075, radius);
+        g.addColorStop(0, i % 3 ? "#ffded211" : "#9656980f");
+        g.addColorStop(1, "#ffc4aa00");
+        ctx.fillStyle = g;
+        ctx.fillRect(x - radius, y / .075 - radius, radius * 2, radius * 2);
+      }
+      ctx.restore();
+      function pine(x, y, size) {
+        ctx.moveTo(x, y - size);
+        for (let n = 1; n <= 7; n++) {
+          const dy = (n - 7) * size / 7;
+          const dx = n * size * (.016 + random() * .012);
+          ctx.lineTo(x + dx, y + dy);
+          ctx.lineTo(x + dx / 3, y + dy - size * .08);
+        }
+        ctx.lineTo(x - size * .13, y);
+        for (let n = 6; n > 0; n--) {
+          const dy = (n - 7) * size / 7;
+          ctx.lineTo(x - n * size * .009, y + dy - size * .08);
+          ctx.lineTo(x - n * size * .023, y + dy);
+        }
+        ctx.closePath();
+      }
+      function ridge(profile, roughness, top, base, trees = 0) {
+        const points = [];
+        function split(x0, y0, x1, y1, amount) {
+          if (x1 - x0 < 2) { points.push([x0, y0]); return }
+          const x = (x0 + x1) / 2, y = (y0 + y1) / 2 + (random() - .5) * amount;
+          split(x0, y0, x, y, amount * .59);
+          split(x, y, x1, y1, amount * .59);
+        }
+        profile.slice(1).forEach(([x, y], i) => split(...profile[i], x, y, roughness));
+        ctx.fillStyle = gradient(Math.min(...profile.map(p => p[1])), 1190, [[0, top], [1, base]]);
+        ctx.beginPath();
+        ctx.moveTo(-2, h);
+        for (const pt of points) ctx.lineTo(...pt);
+        ctx.lineTo(w + 2, h);
+        ctx.closePath();
+        if (trees) {
+          for (const [x, y] of points) {
+            if (random() < Math.min(1, 16 / trees)) pine(x, y + 4, trees * (.25 + random() * .85));
+          }
+        }
+        ctx.fill();
+      }
+      ridge([[-2,540],[206,646],[338,605],[518,732],[980,755],[1520,724],[1723,636],[1822,680],[2010,612],[2162,655]], 62, "#b88397", "#edaf9b");
+      ridge([[-2,515],[221,655],[420,760],[757,800],[930,839],[1359,813],[1647,729],[1897,777],[2162,670]], 60, "#856e94", "#efa6a2");
+      ridge([[-2,735],[200,765],[470,828],[935,898],[1450,849],[1740,760],[2035,787],[2162,723]], 42, "#675e85", "#b58aa0", 5);
+      ridge([[-2,672],[232,767],[510,855],[1020,960],[1340,950],[1577,874],[1960,829],[2162,768]], 45, "#474e77", "#937ba0", 11);
+      ridge([[-2,791],[262,852],[700,1000],[1350,1060],[1680,948],[1900,915],[2162,849]], 36, "#343f63", "#60648b", 20);
+      ridge([[-2,849],[362,973],[916,1080],[1430,1124],[1680,1051],[1860,1008],[2162,891]], 38, "#293354", "#3b4c6e", 27);
+      ridge([[-2,959],[241,1010],[554,1090],[923,1170],[1520,1210],[1843,1128],[2162,990]], 44, "#162841", "#213754", 62);
+      ridge([[-2,988],[124,1050],[347,1097],[746,1242],[1133,1255],[1726,1218],[2024,1110],[2162,1054]], 43, "#102136", "#0c1a31", 117);
+      ctx.fillStyle = gradient(760, h, [[0, "#050f2500"], [.75, "#07132544"], [1, "#040a15d9"]]);
+      ctx.fillRect(0, 760, w, h - 760);
+      const pixels = ctx.getImageData(0, 0, w, h);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const grain = 8 * (random() - .5);
+        for (let c = 0; c < 3; c++) pixels.data[i + c] += grain;
+      }
+      ctx.putImageData(pixels, 0, 0);
+    })();
+  </script>
+</body>
+</html>

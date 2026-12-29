@@ -8,6 +8,7 @@ public enum SwitcherGeometry {
     /// Never narrower than four tiles, so the panel's controls and title always have room.
     public static func reelColumns(count: Int) -> Int { min(reelMaxColumns, max(4, count)) }
     public static func size(mode: DisplayMode, count: Int, rowStride: CGFloat = 60) -> CGSize {
+        if mode == .keyMap { return CGSize(width: 868, height: 494) }
         let width: CGFloat = [.shore:410,.beacons:750,.canopy:1080,.fold:820,.reel:CGFloat(reelColumns(count: count))*(reelTile.width+reelGap)+80][mode]!
         let height: CGFloat = [.shore:CGFloat(min(12,max(1,count)))*rowStride+196,.beacons:336,.canopy:616,.fold:636,.reel:CGFloat((max(1,count)+reelMaxColumns-1)/reelMaxColumns)*(reelTile.height+reelGap)+98][mode]!
         return CGSize(width:width,height:height)

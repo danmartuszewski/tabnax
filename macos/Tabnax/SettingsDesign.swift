@@ -109,6 +109,13 @@ private struct LayoutGlyph: View {
             case .reel:
                 box(0,9,60,24,panel,radius:4)
                 for i in 0..<4 { let x = 5+CGFloat(i)*13.5; box(x,13,9.5,9.5,item,radius:2.5); box(x+2.25,25,5,5,key) }
+            case .keyMap:
+                box(1,2,58,38,panel,radius:4)
+                for (r, start) in [13, 5, 10].enumerated() {
+                    for c in 0..<(r == 2 ? 2 : 4) {
+                        box(CGFloat(start+c*11),7+CGFloat(r)*10,9,8,r == 1 && c == 1 ? key : item,radius:2)
+                    }
+                }
             }
         }
     }
@@ -284,6 +291,8 @@ private struct MiniatureSwitcher: View {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:5) {
                     ForEach(targets.indices,id:\.self) { i in row(i).padding(3).background(Color(nsColor:NSColor(tokens.key)).opacity(0.12),in:RoundedRectangle(cornerRadius:3)) }
                 }
+            } else if mode == .keyMap {
+                LayoutGlyph(mode:mode).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else if mode == .reel {
                 HStack(spacing:5) {
                     ForEach(targets.indices,id:\.self) { i in

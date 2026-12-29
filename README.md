@@ -21,7 +21,7 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 - **Go straight to a destination.** Stable, prefix-free addresses select on the final keypress. Choose ergonomic letter sets, initials, or pairs; use search when you need it.
 - **Bring windows, tabs, and apps together.** Search titles and browser context, activate apps, restore minimized windows, and request normal app quitting.
 - **Keep your app shortcuts.** Assign persistent app letters and optionally launch assigned apps when they are closed.
-- **Choose one of five layouts.** Switch between a compact recent-first list, window plaques, app columns, app families, and a strip of large icons.
+- **Choose one of six layouts.** Switch between a compact recent-first list, window plaques, app columns, app families, a strip of large icons, and a QWERTY key map.
 - **Make it fit your Mac.** Configure the activation shortcut, press/hold behavior, optional mouse selection, display, and per-layout placement.
 - **Make it yours.** Six themes, System/Light/Dark appearance, larger labels, stronger outlines, and native glass with accessibility fallbacks.
 - **See changes before applying them.** Six settings panes share the actual native preview renderer, with explicit letter drafts, scoped resets, and Undo.
@@ -34,10 +34,11 @@ Tabnax is a native macOS switcher that brings windows, browser tabs, and apps in
 | **[Canopy](website/assets/native/mode-canopy.png)** | App columns containing their windows and tabs. |
 | **[Fold](website/assets/native/mode-fold.png)** | Choose an app prefix, then a child window or tab. |
 | **[Reel](website/assets/native/mode-reel.png)** | A Command–Tab-style strip of large icons, most recently used first. |
+| **[Key map](website/assets/native/mode-keymap.png)** | Each single-letter destination sits on its QWERTY key. Search dims the other keys in place. |
 
 ![Tabnax’s native Appearance settings with a live preview](website/assets/native/appearance-light.png)
 
-The images show app-owned native views with sample data. The website provides a separate interactive simulation of all five layouts.
+The images show native views with sample data. Try [Key map in a browser](design-exploration/key-map.html) or use the website playground for the other five layouts.
 
 ## Install
 

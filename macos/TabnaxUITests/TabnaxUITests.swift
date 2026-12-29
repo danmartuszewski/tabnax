@@ -123,7 +123,7 @@ extension NativeSettingsUITests {
         let app = XCUIApplication(); let domain = "pl.tabnax.tests.\(UUID())"
         app.launchArguments = ["--settings","--pane","2","--test-domain",domain]; app.launch()
         XCTAssertTrue(app.buttons["anchor-topLeft"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Fold","Reel"] {
+        for mode in ["Shore","Beacons","Canopy","Fold","Reel","Keymap"] {
             chooseMode(mode,in:app)
             app.buttons["anchor-topLeft"].click()
             XCTAssertTrue((app.staticTexts["position-preview-caption"].value as? String ?? "").contains("Top left"),mode)
@@ -149,7 +149,7 @@ extension NativeSettingsUITests {
     @MainActor func testEveryModeBrowserTabPreviews() {
         let app = XCUIApplication(); app.launchArguments = ["--settings","--pane","3","--test-domain","pl.tabnax.tests.\(UUID().uuidString)"]; app.launch()
         XCTAssertTrue(app.buttons["layout-shore"].waitForExistence(timeout:5))
-        for mode in ["Shore","Beacons","Canopy","Fold","Reel"] {
+        for mode in ["Shore","Beacons","Canopy","Fold","Reel","Keymap"] {
             chooseMode(mode,in:app)
             // Search uses the actual native layout and exposes real sample browser
             // tabs even when the direct view starts on a different app/overflow branch.
@@ -299,7 +299,7 @@ extension TabnaxUITests {
 
 extension TabnaxUITests {
     @MainActor func testWindowActionsMenuAndSearchInEveryMode() {
-        for mode in ["shore", "beacons", "canopy", "fold", "reel"] {
+        for mode in ["shore", "beacons", "canopy", "fold", "reel", "keymap"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--mode", mode, "--test-domain", "pl.tabnax.tests.\(UUID())"]
             app.launch()
@@ -582,7 +582,7 @@ extension NativeSettingsUITests {
 }
 extension TabnaxUITests {
     @MainActor func testSimultaneousSearchTypingMenusAndSelectionAcrossConnectedDisplays() throws {
-        for mode in ["shore","beacons","canopy","fold","reel"] {
+        for mode in ["shore","beacons","canopy","fold","reel","keymap"] {
             let app = XCUIApplication()
             app.launchArguments = ["--demo","--mode",mode,"--test-search-shortcut","--all-displays","--test-domain","pl.tabnax.tests.\(UUID())"]
             app.launch(); app.activate()

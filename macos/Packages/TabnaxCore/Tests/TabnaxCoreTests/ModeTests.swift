@@ -180,7 +180,7 @@ private func mixedApps() throws -> (CatalogueSnapshot, inCatalogueOrder: [Target
 
 @Test func searchWalksResultsInEachLayoutsOwnOrder() throws {
     let (snapshot, flat, grouped, spine) = try mixedApps()
-    let expected: [(DisplayMode, [TargetID])] = [(.shore, grouped), (.beacons, flat), (.canopy, grouped), (.fold, spine), (.reel, flat)]
+    let expected: [(DisplayMode, [TargetID])] = [(.shore, grouped), (.beacons, flat), (.canopy, grouped), (.fold, spine), (.reel, flat), (.keyMap, flat)]
     #expect(expected.map(\.0).count == DisplayMode.allCases.count)
     for (mode, order) in expected {
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()

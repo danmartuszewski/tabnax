@@ -235,6 +235,7 @@ final class FilteringLayoutTests: XCTestCase {
             func rows() -> [NSButton] {
                 descendants(presenter.embeddedView).compactMap { $0 as? NSButton }.filter { $0.accessibilityIdentifier().hasPrefix("target-") == true }
             }
+            let originalFrames = Dictionary(uniqueKeysWithValues: rows().map { ($0.accessibilityIdentifier(), $0.frame) })
             func labels() -> [String] {
                 descendants(presenter.embeddedView).compactMap { $0 as? NSTextField }.map(\.stringValue)
             }
@@ -265,6 +266,19 @@ final class FilteringLayoutTests: XCTestCase {
                     XCTAssertEqual(Set(tiles.map { $0.frame.minY }).count, 1)
                     XCTAssertEqual(tiles.map { $0.accessibilityIdentifier() }, state.displayMatches.map { "target-" + $0.address })
                     XCTAssertEqual(tiles.first?.accessibilityIdentifier(), state.query == "needle" ? "target-k" : "target-j")
+                case .keyMap:
+                    XCTAssertEqual(rows().count, 4)
+                    for row in rows() { XCTAssertEqual(row.frame, originalFrames[row.accessibilityIdentifier()]) }
+                    let j = try XCTUnwrap(rows().first { $0.accessibilityIdentifier() == "target-j" })
+                    let k = try XCTUnwrap(rows().first { $0.accessibilityIdentifier() == "target-k" })
+                    let uu = try XCTUnwrap(rows().first { $0.accessibilityIdentifier() == "target-uu" })
+                    XCTAssertGreaterThan(k.frame.minX, j.frame.maxX)
+                    XCTAssertGreaterThan(uu.frame.minY, j.frame.maxY)
+                    XCTAssertEqual(j.isEnabled, state.query != "needle")
+                    if !j.isEnabled {
+                        XCTAssertLessThan(j.alphaValue, k.alphaValue)
+                        XCTAssertFalse(j.accessibilityPerformPress())
+                    }
                 }
             }
             _ = state.handle(.beginSearch)
@@ -279,7 +293,9 @@ final class FilteringLayoutTests: XCTestCase {
                 } else {
                     try assertLayout()
                     if query == "needle" {
-                        XCTAssertTrue(rows().allSatisfy { $0.accessibilityLabel()?.contains("Needle") == true }, mode.rawValue)
+                        let results = mode == .keyMap ? rows().filter(\.isEnabled) : rows()
+                        if mode == .keyMap { XCTAssertEqual(results.count, 3) }
+                        XCTAssertTrue(results.allSatisfy { $0.accessibilityLabel()?.contains("Needle") == true }, mode.rawValue)
                     }
                 }
             }
@@ -289,6 +305,66 @@ final class FilteringLayoutTests: XCTestCase {
             XCTAssertEqual(state.mode, mode)
         }
     }
+    @MainActor func testKeyMapPreservesScreenPositionsAcrossOverflowAndPrefixChanges() throws {
+        let surface = SwitcherSurfacePresenter()
+        surface.previewOnly = true
+        surface.displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        defer { surface.dismiss() }
+        let codes = AddressBook.rightHand.map(String.init) + ["zj", "zk", "zl", "zu"]
+        let windows = codes.map { Target(id: .init(process: UUID(), window: UUID()), app: "Editor", title: "Document \($0)", address: $0) }
+        var state = SelectionState(); state.configure(mode: .keyMap)
+        func button(_ code: String) throws -> NSButton {
+            try XCTUnwrap(descendants(surface.embeddedView).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "target-" + code })
+        }
+        func screenFrame(_ code: String) throws -> CGRect {
+            let row = try button(code), window = try XCTUnwrap(row.window)
+            return window.convertToScreen(row.convert(row.bounds, to: nil))
+        }
+        state.update(.init(windows: Array(windows.prefix(10)))); state.open()
+        surface.present(state, icons: [:], status: "")
+        let before = try codes.prefix(10).map(screenFrame)
+        state.cancel(); state.update(.init(windows: windows)); state.open()
+        surface.present(state, icons: [:], status: "")
+        XCTAssertEqual(try codes.prefix(10).map(screenFrame), before)
+        let overflow = try screenFrame("zj")
+        XCTAssertLessThan(overflow.maxY, try screenFrame("n").minY)
+        _ = state.handle(.letter("z")); surface.present(state, icons: [:], status: "")
+        XCTAssertEqual(try codes.prefix(10).map(screenFrame), before)
+        XCTAssertEqual(try screenFrame("zj"), overflow)
+        XCTAssertFalse(try button("j").accessibilityPerformPress())
+        XCTAssertTrue(try button("zj").isEnabled)
+        XCTAssertEqual(state.handle(.letter("k")), .selected(windows[11].id))
+    }
+
+    @MainActor func testKeyMapFitsHandPresetsAndLargeLabelsWithoutOverlappingTargets() throws {
+        for alphabet in [HandPreset.right.alphabet, HandPreset.left.alphabet, HandPreset.both.alphabet, HandPreset.all.alphabet] {
+            let windows = alphabet.map { Target(id: .init(process: UUID(), window: UUID()), app: "Editor", title: "Document \($0)", address: String($0)) }
+            let surface = SwitcherSurfacePresenter()
+            surface.previewOnly = true
+            surface.displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+            defer { surface.dismiss() }
+            var state = SelectionState(); state.configure(mode: .keyMap)
+            state.update(.init(windows: windows, alphabet: alphabet)); state.open()
+            for compact in [true, false] {
+                surface.embedded = compact
+                surface.previewSize = compact ? CGSize(width: 282, height: 288) : nil
+                surface.settings.appearance.scale = .extraLarge
+                surface.present(state, icons: [:], status: "")
+                surface.embeddedView.layoutSubtreeIfNeeded()
+                let keys = descendants(surface.embeddedView).compactMap { $0 as? NSButton }.filter { $0.accessibilityIdentifier().hasPrefix("target-") }
+                XCTAssertEqual(keys.count, windows.count)
+                for (i, key) in keys.enumerated() {
+                    XCTAssertFalse(keys.prefix(i).contains { $0.frame.intersects(key.frame) })
+                    let parts = key.subviews.filter { ($0 is NSTextField || $0 is NSImageView) && !$0.isHidden }
+                    for (index, part) in parts.enumerated() {
+                        XCTAssertTrue(key.bounds.contains(part.frame), "\(key.accessibilityIdentifier()) \(key.bounds) \(part.frame)")
+                        XCTAssertFalse(parts.prefix(index).contains { $0.frame.intersects(part.frame) })
+                    }
+                }
+            }
+        }
+    }
+
     @MainActor func testFoldSearchAppButtonsNavigateOnlyToAvailableMatches() throws {
         var snapshot = fixture()
         snapshot.windows[1].available = false
@@ -2307,6 +2383,7 @@ extension FilteringLayoutTests {
                 } else {
                     let ordered: [NSButton]
                     if mode == .canopy { ordered = rows.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) } }
+                    else if mode == .keyMap { ordered = rows.filter(\.isEnabled) } // Traversal order, independent of fixed key positions.
                     else { ordered = rows.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) } }
                     XCTAssertEqual(ordered.map { $0.accessibilityIdentifier() }, state.displayMatches.map { "target-" + $0.address }, mode.rawValue)
                 }
@@ -2633,6 +2710,7 @@ extension FilteringLayoutTests {
                     let rows = buttons.filter { $0.accessibilityIdentifier().hasPrefix(prefix) && $0.isEnabled }
                     let ordered: [NSButton]
                     if mode == .canopy { ordered = rows.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) } }
+                    else if mode == .keyMap { ordered = rows }
                     else { ordered = rows.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) } }
                     let expected = current.navigationItems.map { item -> String in
                         switch item.action {

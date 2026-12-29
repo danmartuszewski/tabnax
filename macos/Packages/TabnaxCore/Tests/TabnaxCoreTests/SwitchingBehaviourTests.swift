@@ -180,7 +180,7 @@ private func interleaved() -> (CatalogueSnapshot, [Target]) {
     var (snapshot, _) = interleaved()
     let idle = Target(id:TargetID(process:UUID()),app:"Idle",title:"Idle",address:"i")
     snapshot.apps.append(idle)
-    for mode in [DisplayMode.shore, .beacons, .reel] {
+    for mode in [DisplayMode.shore, .beacons, .reel, .keyMap] {
         var state = SelectionState(); state.configure(mode:mode); state.update(snapshot); state.open()
         #expect(state.displayTargets.filter { $0.id.window == nil }.map(\.id) == [idle.id])
         _ = state.handle(.beginSearch); _ = state.handle(.query("one"))
@@ -239,7 +239,7 @@ private func interleaved() -> (CatalogueSnapshot, [Target]) {
 
 @Test func losingTheHighlightedWindowNeverSwitchesToItsNeighbour() {
     let (snapshot, byUse) = interleaved()
-    for mode in [DisplayMode.shore, .beacons, .canopy, .reel] {
+    for mode in [DisplayMode.shore, .beacons, .canopy, .reel, .keyMap] {
         var state = SelectionState(); state.configure(mode: mode); state.update(snapshot); state.open()
         #expect(state.highlightedAction == .target(byUse[1].id), "\(mode)")
         var closed = snapshot; closed.windows.removeAll { $0.id == byUse[1].id }

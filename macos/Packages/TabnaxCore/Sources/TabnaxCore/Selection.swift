@@ -8,8 +8,8 @@ public struct TargetID: Hashable, Sendable, Codable {
     public init(process: UUID, window: UUID? = nil) { self.process = process; self.window = window }
 }
 public enum DisplayMode: String, Sendable, CaseIterable, Codable {
-    case shore, beacons, canopy, fold, reel
-    public var title: String { rawValue.capitalized }
+    case shore, beacons, canopy, fold, reel, keyMap = "keymap"
+    public var title: String { self == .keyMap ? "Key map" : rawValue.capitalized }
     public var usesGeometry: Bool { self == .beacons }
     /// Reads a saved layout name, carrying retired layouts over to their closest replacement:
     /// Lattice grouped by app like Canopy, and Relay was a list led by the previous window,
@@ -28,6 +28,7 @@ public enum DisplayMode: String, Sendable, CaseIterable, Codable {
         case .canopy: "Apps in columns, with their windows and tabs underneath."
         case .fold: "Pick an app, then one of its windows. Apps with one window open right away."
         case .reel: "Large icons in a row, most recent first, like Command–Tab."
+        case .keyMap: "Windows sit on their QWERTY keys. Search dims the other keys in place."
         }
     }
 }
@@ -208,11 +209,11 @@ public enum SelectionKey: Equatable, Sendable {
     case navigate(Int), highlight(NavigationAction), letter(String), escape, dismiss, backspace, next, previous, enter, prefix(String), beginSearch, query(String)
     /// Left (-1) or right (+1) arrow. Its meaning follows the mode's layout.
     case lateral(Int)
-    /// Up (-1) or down (+1) arrow: a row in a wrapped Reel, one item everywhere else.
+    /// Up (-1) or down (+1) arrow: a row in Key map or a wrapped Reel, one item elsewhere.
     case vertical(Int)
 }
 internal final class DerivedMemo: Sendable {
-    struct Values { var navigationItems: [NavigationItem]?; var displayMatches: [Target]?; var displayTargets: [Target]? }
+    struct Values { var navigationItems: [NavigationItem]?; var displayMatches: [Target]?; var displayTargets: [Target]?; var keyMap: KeyMapLayout? }
     let values = Mutex(Values())
 }
 /// Always equal: it only caches values derived from fields that equality already compares.
@@ -317,7 +318,7 @@ public struct SelectionState: Equatable, Sendable {
         switch mode {
         case .canopy, .fold: true
         case .shore: ordering != .recent
-        case .beacons, .reel: false
+        case .beacons, .reel, .keyMap: false
         }
     }
     private func arranged(_ visible: [Target]) -> [Target] {
@@ -429,6 +430,7 @@ public struct SelectionState: Equatable, Sendable {
     public mutating func cancel() { pointerFocus = nil; active = false; prefix = ""; cursor = 0; query = nil }
     public mutating func select(_ id: TargetID) -> SelectionEffect {
         guard active, let target = targets.first(where: { $0.id == id && $0.available }) else { return .none }
+        if mode == .keyMap, !target.address.hasPrefix(prefix) { return .none }
         if let query {
             guard displayMatches.contains(where: { $0.id == id }) else { return .none }
             searchMemory?.remember(query: query, target: target)
@@ -465,6 +467,7 @@ public struct SelectionState: Equatable, Sendable {
         guard query == nil, direction != 0 else { return .none }
         switch mode {
         case .shore: return .none
+        case .keyMap: return moveOnKeyboard(direction, vertical: false)
         case .fold:
             if direction > 0 {
                 guard case .branch(let code)? = highlightedAction else { return .none }
@@ -488,8 +491,14 @@ public struct SelectionState: Equatable, Sendable {
             pointerFocus = nil; cursor = (cursor + (direction > 0 ? 1 : count - 1)) % count; return .changed
         }
     }
+    private mutating func moveOnKeyboard(_ direction: Int, vertical: Bool) -> SelectionEffect {
+        guard let next = keyMap.neighbor(of: cursor, in: navigationItems, direction: direction, vertical: vertical) else { return .none }
+        pointerFocus = nil; cursor = next
+        return .changed
+    }
     /// Up and Down in a wrapped Reel keep the column, passing over tiles that cannot be chosen.
     private mutating func moveVertical(_ direction: Int, repeated: Bool) -> SelectionEffect {
+        if mode == .keyMap, query == nil { return moveOnKeyboard(direction, vertical: true) }
         let columns = max(1, gridColumns), tiles = displayTargets
         guard mode == .reel, query == nil, tiles.count > columns,
               let here = tiles.firstIndex(where: { highlightedAction == .target($0.id) }) else {

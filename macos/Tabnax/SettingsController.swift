@@ -719,7 +719,11 @@ private struct SettingsView: View {
                     ForEach(TraversalOrder.allCases, id: \.self) { order in Text(order.title).tag(order) }
                 }.accessibilityIdentifier("traversal-order") }
                 help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first. This setting applies to the other layouts.") : doc.traversalOrder.explanation)
-                help(String(localized:"The order stays put while the switcher is open and doesn’t change letters. Canopy and Fold keep each app’s windows together."))
+                if doc.mode == .keyMap {
+                    help(String(localized:"Window order controls cycling with Tab. Arrow keys move between the fixed QWERTY positions."))
+                } else {
+                    help(String(localized:"The order stays put while the switcher is open and doesn’t change letters. Canopy and Fold keep each app’s windows together."))
+                }
                 Toggle("Show window actions menu",isOn:binding(\.windowActionsEnabled)).accessibilityIdentifier("window-actions-enabled")
                 help(String(localized:"Click the … button or press ⌘. for actions such as close, minimize, hide and full screen."))
                 DisclosureGroup("Window action shortcuts") {
@@ -996,7 +1000,11 @@ private struct SettingsView: View {
             } else {
                 help(doc.mode.explanation)
                 if model.pane == .position {
-                    help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first.") : String(localized:"Window order is in General."))
+                    if doc.mode == .keyMap {
+                        help(String(localized:"Choose your keys in Letters. Tab follows the window order in General."))
+                    } else {
+                        help(doc.mode == .reel ? String(localized:"Reel always shows the most recently used window first.") : String(localized:"Window order is in General."))
+                    }
                 }
             }
         }
@@ -1161,7 +1169,22 @@ private struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius:9)).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.primary.opacity(0.18),lineWidth:0.5))
                     .shadow(color:.black.opacity(0.10),radius:10,y:5).padding(12)
                     .background { PreviewWallpaper().clipShape(RoundedRectangle(cornerRadius:10)) }.accessibilityIdentifier("native-live-preview")
-                HStack(spacing:6) { Button("↑") { model.previewKey(.previous) }.accessibilityLabel("Previous preview item"); Button("↓") { model.previewKey(.next) }.accessibilityLabel("Next preview item"); Button("Enter") { model.previewKey(.enter) }.help("Select the highlighted preview item."); Button("Back") { model.previewKey(.escape) }.help("Clear the current search or letter prefix."); Spacer(); Button("Search") { model.previewKey(.beginSearch) } }.controlSize(.small)
+                HStack(spacing:6) {
+                    if doc.mode == .keyMap && model.previewState.query == nil {
+                        Button("←") { model.previewKey(.lateral(-1)) }.accessibilityLabel("Move left")
+                        Button("→") { model.previewKey(.lateral(1)) }.accessibilityLabel("Move right")
+                    }
+                    Button("↑") { model.previewKey(doc.mode == .keyMap ? .vertical(-1) : .previous) }.accessibilityLabel("Previous preview item")
+                    Button("↓") { model.previewKey(doc.mode == .keyMap ? .vertical(1) : .next) }.accessibilityLabel("Next preview item")
+                    Button("Enter") { model.previewKey(.enter) }.help("Select the highlighted preview item.")
+                    Button("Back") { model.previewKey(.escape) }.help("Clear the current search or letter prefix.")
+                    Spacer()
+                    if doc.mode == .keyMap {
+                        Button("Search",systemImage:"magnifyingglass") { model.previewKey(.beginSearch) }.labelStyle(.iconOnly)
+                    } else {
+                        Button("Search") { model.previewKey(.beginSearch) }
+                    }
+                }.controlSize(.small)
                 Text(model.previewMessage).font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 help(String(localized:"Preview actions stay here. Use your shortcut to switch real windows."))
             }

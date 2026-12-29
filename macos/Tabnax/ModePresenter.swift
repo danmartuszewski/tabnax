@@ -111,6 +111,11 @@ private final class Canvas: NSView {
     var rules: [(rect: CGRect, color: NSColor)] = [] {
         didSet { if !rules.elementsEqual(oldValue, by: { $0.rect == $1.rect && $0.color == $1.color }) { needsDisplay = true } }
     }
+    /// Unoccupied and neighboring keys are decoration, never buttons or accessibility stops.
+    struct KeyGuide: Equatable {
+        let frame: CGRect, letter: String, ink: NSColor, size: CGFloat
+    }
+    var keyGuides: [KeyGuide] = [] { didSet { if keyGuides != oldValue { needsDisplay = true } } }
     var accessibilityContent: (() -> [Any])?
     override func accessibilityChildren() -> [Any]? { accessibilityContent?() ?? super.accessibilityChildren() }
     var onAppearanceChanged: (() -> Void)?
@@ -127,6 +132,19 @@ private final class Canvas: NSView {
             fill.setFill(); dirtyRect.fill()
         }
         for rule in rules where rule.rect.intersects(dirtyRect) { rule.color.setFill(); rule.rect.fill() }
+        for guide in keyGuides where guide.frame.intersects(dirtyRect) {
+            let rect = guide.frame.insetBy(dx: 0.5, dy: 0.5)
+            let radius = min(rect.width/5, guide.size * 0.65)
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            guide.ink.withAlphaComponent(0.035).setFill(); path.fill()
+            guide.ink.withAlphaComponent(0.10).setStroke(); path.stroke()
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: keyCapFont(size: guide.size), .foregroundColor: guide.ink.withAlphaComponent(0.26)]
+            let letter = guide.letter as NSString
+            let inset = min(guide.size * 0.8, (rect.width-letter.size(withAttributes: attributes).width)/2)
+            letter.draw(at: CGPoint(x: rect.maxX-inset-letter.size(withAttributes: attributes).width, y: rect.minY+guide.size*0.65),
+                        withAttributes: attributes)
+        }
     }
 }
 fileprivate final class SwitcherPanel: NSPanel {
@@ -499,7 +517,7 @@ struct SwitcherDisplay: Equatable {
     private lazy var surface = ThemeSurfaceView(contents: content)
     private let hint = NSTextField(labelWithString: "")
     private let footer = NSTextField(labelWithString: "")
-    /// Reel's full title for the highlighted tile, whose own title is cut to the tile's width.
+    /// Full title for the highlighted tile in Reel and Key map.
     private let caption = NSTextField(labelWithString: "")
     private let searchButton = ActionButton(String(localized: "Search  /")) {}
     private let backButton = ActionButton("") {}
@@ -706,7 +724,7 @@ struct SwitcherDisplay: Equatable {
         let searching = lastState.query != nil
         let enter = String(localized: "↵  Select highlighted item")
         var shortcuts = [searching ? String(localized: "Search by app, window or tab title") : String(localized: "Type an item's letters to select it"),
-                         lastState.mode == .reel && !searching ? String(localized: "← → ↑ ↓ / Tab  Move selection") : String(localized: "↑ ↓ / Tab  Move selection"), enter,
+                         (lastState.mode == .reel || lastState.mode == .keyMap) && !searching ? String(localized: "← → ↑ ↓ / Tab  Move selection") : String(localized: "↑ ↓ / Tab  Move selection"), enter,
                          searching ? String(localized: "Esc  Exit search") : String(localized: "Esc  Back / Close"),
                          String(localized: "⌘ Q  Quit highlighted app")]
         if settings.windowActionsEnabled {
@@ -974,6 +992,7 @@ struct SwitcherDisplay: Equatable {
                         rows[target.id] = row
                         row.style = appearance; row.compact = false
                         row.grouped = state.mode == .canopy || state.mode == .fold; row.poster = state.mode == .reel
+                        row.keyMap = state.mode == .keyMap
                         // Never change the layout of an attached, retained row while hidden.
                         if row.superview == nil { row.frame = CGRect(origin: .zero, size: row.poster ? reelTile : CGSize(width: 260, height: rowHeight)) }
                         row.prepare(target, image: pending.icons[target.id.process], tokens: palette)
@@ -1094,7 +1113,7 @@ struct SwitcherDisplay: Equatable {
         if search.accessibilityLabel() != searchLabel { search.setAccessibilityLabel(searchLabel) }
         // Search filters inside the mode's own layout, so the panel keeps that mode's size too.
         var geometry = SwitcherGeometry.size(mode:mode,count:frameDisplayTargets.count,rowStride:rowStride)
-        if mode != .shore { geometry.height = max(180, geometry.height-100) }
+        if mode != .shore && mode != .keyMap { geometry.height = max(180, geometry.height-100) }
         if mode == .shore {
             // Size the narrow index to its actual chrome. Keep its full-session row
             // allowance while filtering so the panel does not jump with every letter.
@@ -1114,6 +1133,11 @@ struct SwitcherDisplay: Equatable {
             let natural = CGFloat(columns)*columnWidth + CGFloat(columns-1)*gap + margins + gutter
             geometry.width = max(SwitcherGeometry.size(mode:.fold,count:0).width, natural)
         }
+        if mode == .keyMap {
+            // Widen for two hands without moving any keys as the window count changes.
+            geometry.width = max(geometry.width, state.keyMap.span * 124 + 52) + (settings.appearance.scale.factor-1)*200
+            geometry.height = 52 + 46 + captionHeight + CGFloat(max(1, state.keyMap.keyboardRows)) * (tileHeight + 10)
+        }
         if mode == .reel {
             // Sized off every target, so filtering or typing a letter never resizes the strip.
             let columns = CGFloat(SwitcherGeometry.reelColumns(count: frameDisplayTargets.count))
@@ -1129,13 +1153,14 @@ struct SwitcherDisplay: Equatable {
         if !embedded { panel.setFrame(frame, display: false) }
         surface.frame = CGRect(origin: .zero, size: frame.size)
         content.frame = CGRect(origin: .zero, size: frame.size)
-        // Destinations own the panel. Only active search or an unfinished address needs a header.
+        // Key map reserves its header so searching never pushes keys down.
         let typingAddress = !searchMode && !state.prefix.isEmpty
-        hint.isHidden = !typingAddress
-        hint.frame = CGRect(x: 48, y: 15, width: width-66, height: 22)
+        let mapHint = mode == .keyMap && !searchMode && !typingAddress
+        hint.isHidden = !typingAddress && !mapHint
+        hint.frame = CGRect(x: mapHint ? 22 : 48, y: 15, width: width-66, height: 22)
         hint.font = .systemFont(ofSize: 12, weight: .semibold)
-        hint.textColor = NSColor(tokens.selection)
-        hint.stringValue = typingAddress ? String(localized: "\(state.prefix.uppercased()) · Next letter") : ""
+        hint.textColor = mapHint ? secondaryText : NSColor(tokens.selection)
+        hint.stringValue = mapHint ? String(localized: "Press a letter to switch") : typingAddress ? String(localized: "\(state.prefix.uppercased()) · Next letter") : ""
         backButton.isHidden = !typingAddress
         backButton.frame = CGRect(x: 14, y: 12, width: 28, height: 28)
         search.isHidden = !searchMode
@@ -1144,10 +1169,10 @@ struct SwitcherDisplay: Equatable {
            opening || (search.currentEditor() as? NSTextView)?.hasMarkedText() != true {
             search.stringValue = state.query ?? ""
         }
-        // Reel keeps room for the search or letter header, so its icons never jump while typing.
-        var top: CGFloat = searchMode || typingAddress || (mode == .reel && !embedded) ? 52 : embedded ? 10 : 18
+        let hasCaption = mode == .reel || mode == .keyMap
+        var top: CGFloat = searchMode || typingAddress || mapHint || (mode == .reel && !embedded) ? 52 : embedded ? 10 : 18
         let footerHeight: CGFloat = embedded ? 10 : 46
-        let bottomMargin: CGFloat = footerHeight + (mode == .reel ? captionHeight : 0)
+        let bottomMargin: CGFloat = footerHeight + (hasCaption ? captionHeight : 0)
         let bannerText = status
         statusBanner.isHidden = bannerText.isEmpty
         if !bannerText.isEmpty {
@@ -1159,8 +1184,9 @@ struct SwitcherDisplay: Equatable {
         footer.font = .systemFont(ofSize: 11)
         footer.maximumNumberOfLines = 1
         footer.stringValue = mode == .reel ? (searchMode ? String(localized: "Tab Choose · ↵ Select") : String(localized: "← → Choose · ↵ Select")) : String(localized: "↑ ↓ Choose · ↵ Select")
-        caption.isHidden = mode != .reel
-        if mode == .reel {
+        if mode == .keyMap && !searchMode { footer.stringValue = String(localized: "← ↑ ↓ → Navigate · Tab Cycle · ↵ Select") }
+        caption.isHidden = !hasCaption
+        if hasCaption {
             caption.font = .systemFont(ofSize: (embedded ? 11 : 13)*settings.appearance.scale.factor, weight: .medium)
             caption.textColor = NSColor(tokens.text)
             updateCaption()
@@ -1204,9 +1230,11 @@ struct SwitcherDisplay: Equatable {
         var wantedPlaques = Set<TargetID>()
         // Filtering narrows what each mode shows; it never swaps the mode for a plain list.
         let shown = searchMode ? frameMatches : frameDisplayTargets
+        if mode != .keyMap || (searchMode && frameMatches.isEmpty) { body.keyGuides = [] }
         if !(searchMode && frameMatches.isEmpty) {
             switch mode {
             case .shore: bodyHeight = list(frameMatches, width: bodyWidth, state: state, icons: icons)
+            case .keyMap: bodyHeight = keyMap(width: bodyWidth, state: state, icons: icons)
             case .canopy: bodyHeight = canopy(state, width: bodyWidth, icons: icons)
             case .fold: bodyHeight = fold(state, width: bodyWidth, icons: icons)
             case .reel: bodyHeight = reel(shown, width: bodyWidth, state: state, icons: icons)
@@ -1320,7 +1348,17 @@ struct SwitcherDisplay: Equatable {
         let requiredHeight = min(safe.height, max(140, sessionHeight, bodyHeight+top+bottomMargin))
         if !embedded { sessionHeight = requiredHeight }
         if !embedded && requiredHeight != height {
-            let grownFrame = sessionPlacement.frame(size: CGSize(width: width, height: requiredHeight), visible: safe)
+            var grownFrame = sessionPlacement.frame(size: CGSize(width: width, height: requiredHeight), visible: safe)
+            // For a centered keyboard grow down into the available space. Adding an
+            // overflow row should not shift the learned locations of all the single keys.
+            if mode == .keyMap, sessionPlacement.anchor.coordinates.1 == 0.5,
+               state.keyMap.keyboardRows > 0, state.keyMap.overflowRows > 0, requiredHeight > height {
+                let bottom = sessionPlacement.frame(size: safe.size, visible: safe).minY
+                if frame.minY - bottom >= rowHeight + 20 {
+                    grownFrame.size.height = min(grownFrame.height, frame.maxY-bottom)
+                    grownFrame.origin.y = frame.maxY-grownFrame.height
+                }
+            }
             panel.setFrame(grownFrame, display: false)
             surface.frame = CGRect(origin: .zero, size: grownFrame.size)
             content.frame = CGRect(origin: .zero, size: grownFrame.size)
@@ -1401,7 +1439,7 @@ struct SwitcherDisplay: Equatable {
         select(frameHighlight, false)
         frameHighlight = highlight
         select(highlight, true)
-        if lastState.mode == .reel { updateCaption() }
+        if lastState.mode == .reel || lastState.mode == .keyMap { updateCaption() }
         let viewport = scroll.contentView.bounds
         layingOutBody = true
         revealHighlight()
@@ -1460,6 +1498,7 @@ struct SwitcherDisplay: Equatable {
         row.navigationAction = .target(target.id)
         row.style = settings.appearance
         row.compact = embedded; row.tile = tile
+        row.keyMap = state.mode == .keyMap
         row.grouped = state.mode == .canopy || state.mode == .fold; row.poster = state.mode == .reel
         // The letters already typed fade on every address they lead to, leaving what is still
         // to press. Fold's child rows show only that remainder, so they have nothing to fade.
@@ -1508,10 +1547,11 @@ struct SwitcherDisplay: Equatable {
             element.setAccessibilityIdentifier("target-" + item.target.address)
             let status = !item.target.available ? "Unavailable" : item.target.minimized ? "Minimized" : item.target.hidden ? "Hidden app" : item.target.elsewhere ? "Elsewhere" : ""
             element.setAccessibilityLabel([item.target.address.uppercased(), item.target.app, item.target.title, status].filter { !$0.isEmpty }.joined(separator: ", "))
-            element.setAccessibilityEnabled(item.target.available)
+            element.setAccessibilityEnabled(item.target.available && (lastState.mode != .keyMap || frameMatchIDs.contains(item.target.id)))
             element.setAccessibilityValue(frameHighlight == .target(item.target.id) ? "Selected" : "")
             element.press = { [weak self] in
                 guard let self, lastState.active, lastState.session == session, !trackingMenu, !peerMenuTracking,
+                      lastState.mode != .keyMap || frameMatchIDs.contains(item.target.id),
                       virtualRows.contains(where: { $0.target.id == item.target.id && $0.target.available }) else { return false }
                 onChoose?(item.target.id, session); return true
             }
@@ -1557,6 +1597,40 @@ struct SwitcherDisplay: Equatable {
             placeRow(target, frame: CGRect(x: CGFloat(i%columns)*(cellWidth+gap), y: y+CGFloat(i/columns)*rowStride, width: cellWidth, height: rowHeight), state: state, icons: icons, outline: outline)
         }
         return y + CGFloat((targets.count+columns-1)/columns)*rowStride
+    }
+    /// Position every card from the whole catalogue. A filter only changes emphasis and
+    /// interactivity, so a window can be learned even when it was first found by search.
+    private func keyMap(width: CGFloat, state: SelectionState, icons: [UUID: NSImage]) -> CGFloat {
+        let map = state.keyMap
+        let gap: CGFloat = embedded ? 4 : 10, scale = settings.appearance.scale.factor
+        let available = floor(scroll.frame.height / CGFloat(max(1, map.keyboardRows)) - gap)
+        let minHeight: CGFloat = embedded ? 54 + (scale-1)*32 : 84 + (scale-1)*60
+        let height = min(embedded ? 72 + (scale-1)*32 : tileHeight, max(minHeight, available))
+        let pitch = width + gap, keyHeight = CGFloat(map.keyboardRows) * (height + gap)
+        let smallOverflow = pitch / CGFloat(KeyMapLayout.overflowColumns) < 155
+        let extraHeight = smallOverflow ? height : rowHeight
+        let extraStart = keyHeight + (map.keyboardRows > 0 && map.overflowRows > 0 ? gap : 0)
+        if extraStart > keyHeight { frameRules.append((CGRect(x: 0, y: keyHeight-0.5, width: width, height: 1), hairline)) }
+        func frame(_ position: KeyMapLayout.Position) -> CGRect {
+            let onKeyboard = position.row < map.keyboardRows
+            let y = onKeyboard ? CGFloat(position.row)*(height+gap) : extraStart + CGFloat(position.row-map.keyboardRows)*(extraHeight+gap)
+            return CGRect(x: (position.center-position.width/2)*pitch, y: y,
+                          width: max(1, position.width*pitch-gap), height: onKeyboard ? height : extraHeight).integral
+        }
+        body.keyGuides = map.emptyKeys.compactMap { key in
+            let rect = frame(key.position)
+            guard rect.intersection(CGRect(x: 0, y: 0, width: width, height: keyHeight)).width >= rect.width/4 else { return nil }
+            return Canvas.KeyGuide(frame: rect, letter: key.letter.uppercased(), ink: NSColor(tokens.text), size: (embedded ? 12 : 19)*scale)
+        }
+        // Subview order drives VoiceOver and wheel movement. Match ranked keyboard
+        // traversal even though the frames themselves remain in keyboard order.
+        let ordered = frameMatches.count == frameDisplayTargets.count ? frameMatches : frameMatches + frameDisplayTargets.filter { !frameMatchIDs.contains($0.id) }
+        for target in ordered {
+            guard let position = map.positions[target.id] else { continue }
+            placeRow(target, frame: frame(position), state: state, icons: icons, outline: cardLine,
+                     radius: embedded ? 7 : 14, tile: position.row < map.keyboardRows || smallOverflow)
+        }
+        return extraStart + CGFloat(map.overflowRows)*(extraHeight+gap)
     }
     /// Large icons in reading order. Typing a letter dims tiles in place; only search removes them.
     private func reel(_ targets: [Target], width: CGFloat, state: SelectionState, icons: [UUID: NSImage]) -> CGFloat {
@@ -1924,8 +1998,10 @@ private final class TargetRow: SessionButton {
     private let minimizedBadge = MinimizedBadge()
     /// Marks the window that had focus when the switcher opened.
     private let currentDot = NSView()
+    private var homeMark: NSView?
     var style = AppearancePreferences()
     var tile = false { didSet { if tile != oldValue { needsLayout = true } } }
+    var keyMap = false { didSet { if keyMap != oldValue { needsLayout = true } } }
     var compact = false { didSet { if compact != oldValue { needsLayout = true } } }
     var grouped = false
     /// Reel's upright tile: a large icon, one line of title, then the key.
@@ -1945,12 +2021,14 @@ private final class TargetRow: SessionButton {
         var compact: Bool
         var grouped: Bool
         var poster: Bool
+        var keyMap: Bool
+        var tile: Bool
         var contrast: Bool
         var reduceTransparency: Bool
         var containsMinimizedWindows: Bool
     }
     private var binding: Binding?
-    private var boundFonts: (compact: Bool, poster: Bool, scale: Double)?
+    private var boundFonts: (compact: Bool, poster: Bool, mapTile: Bool, scale: Double)?
     private var boundToolTip: String?, boundSpoken: String?, boundAddress: String?, boundSelected: Bool?
     private var showsPlaceholder = false, boundTyped = false, isCurrent = false
     override init(frame: NSRect) {
@@ -1972,6 +2050,9 @@ private final class TargetRow: SessionButton {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
+        let narrowKey = keyMap && tile && w < 70
+        heading.isHidden = narrowKey
+        detail.isHidden = narrowKey || poster || detail.stringValue.isEmpty
         // Keep both lines together: centering independent, oversized text fields
         // creates a visible gap and makes the icon look lower than the title.
         let headingHeight = ceil(heading.intrinsicContentSize.height)
@@ -1983,7 +2064,32 @@ private final class TargetRow: SessionButton {
         let iconSize: CGFloat = (poster ? (compact ? 40 : 72) : compact ? 32 : 36)+(style.scale.factor-1)*12
         let codeWidth = max(compact ? 28 : 34, min(tile || poster ? bounds.width-20 : bounds.width*0.50, CGFloat(address.stringValue.count)*(compact ? 8 : 9)*style.scale.factor+12))
         let keyHeight = (compact ? 12 : 14)*style.scale.factor+(compact ? 10 : 12)
-        if poster {
+        if keyMap && tile {
+            let inset: CGFloat = w < 105 ? 6 : 13
+            let letterHeight = ceil(address.intrinsicContentSize.height) + 4
+            let letterWidth = min(w-4, max(20, ceil(address.intrinsicContentSize.width) + 6))
+            icon.isHidden = false
+            if narrowKey {
+                let side = max(0, min(w-4, h-letterHeight-10, iconSize))
+                address.frame = CGRect(x: 2, y: h-letterHeight-4, width: max(0,w-4), height: letterHeight)
+                icon.frame = CGRect(x: (w-side)/2, y: 4, width: side, height: side)
+            } else {
+                let textWidth = w-inset*2
+                let bottom: CGFloat = compact || h < 100 ? 5 : 10
+                let wrap = !compact && h >= 110 && style.scale == .standard && textWidth > 100
+                let lineBreak: NSLineBreakMode = wrap ? .byWordWrapping : .byTruncatingMiddle
+                if heading.lineBreakMode != lineBreak { heading.lineBreakMode = lineBreak }
+                let titleHeight = wrap ? min(36, ceil(heading.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: textWidth, height: 36)).height ?? headingHeight)) : headingHeight
+                let side = max(0, min(iconSize+7, w-letterWidth-inset*2, h-titleHeight-detailHeight-textGap-bottom-12))
+                icon.isHidden = side < 16
+                icon.frame = CGRect(x: inset-2, y: h-side-7, width: side, height: side)
+                address.frame = CGRect(x: w-letterWidth-inset+3, y: h-letterHeight-9, width: letterWidth, height: letterHeight)
+                let offset: CGFloat = isCurrent && !detail.isHidden ? 9 : 0
+                heading.frame = CGRect(x: inset, y: bottom+detailHeight+textGap, width: textWidth, height: titleHeight)
+                detail.frame = CGRect(x: inset+offset, y: bottom, width: textWidth-offset, height: detailHeight)
+            }
+            homeMark?.frame = CGRect(x: address.frame.midX-5, y: address.frame.minY-2, width: 10, height: 2)
+        } else if poster {
             icon.isHidden = false
             let top: CGFloat = compact ? 6 : 10, gap: CGFloat = compact ? 4 : 6
             icon.frame = CGRect(x:(w-iconSize)/2,y:h-top-iconSize,width:iconSize,height:iconSize)
@@ -2015,8 +2121,13 @@ private final class TargetRow: SessionButton {
         minimizedBadge.frame = CGRect(x: icon.isHidden ? 10 : icon.frame.maxX-minimizedSize,
                                      y: icon.isHidden ? icon.frame.midY-minimizedSize/2 : icon.frame.minY,
                                      width: minimizedSize, height: minimizedSize)
-        // A tile's icon sits in the corner the dot would need, so only list rows carry it.
-        currentDot.frame = CGRect(x: poster ? 8 : 2, y: poster ? h-12 : (h-4)/2, width: 4, height: 4); currentDot.isHidden = tile || !isCurrent
+        if keyMap && tile {
+            let dot = detail.isHidden ? CGPoint(x: 5, y: 5) : CGPoint(x: heading.frame.minX+2, y: detail.frame.midY-2.5)
+            currentDot.frame = CGRect(origin: dot, size: CGSize(width: 5, height: 5))
+        } else {
+            currentDot.frame = CGRect(x: poster ? 8 : 2, y: poster ? h-12 : (h-4)/2, width: 4, height: 4)
+        }
+        currentDot.isHidden = (tile && !keyMap) || !isCurrent
     }
     /// Refresh hidden metadata without resetting the retained presentation's highlight,
     /// outline or address treatment. Opening will bind the actual new session state.
@@ -2039,7 +2150,23 @@ private final class TargetRow: SessionButton {
         guard let binding else { return }
         let selected = binding.selected, tokens = binding.tokens, outline = binding.outline
         let strong = binding.style.strongOutlines || binding.contrast
-        layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)) : themeRowFill(tokens, card: outline != nil)).cgColor
+        if binding.keyMap {
+            let card = tokens.surface.mixed(with: tokens.text, amount: 0.065)
+            let ink = selected ? tokens.selection.readableText : tokens.text
+            layer?.backgroundColor = NSColor(selected ? tokens.selection : card).cgColor
+            heading.textColor = NSColor(ink)
+            detail.textColor = NSColor(selected || strong || tokens.secondary.contrast(card) < 4.5 ? ink : tokens.secondary)
+            currentDot.layer?.backgroundColor = NSColor(selected ? ink : tokens.selection).cgColor
+            if binding.tile && binding.typed == 0 {
+                let accent = tokens.key.contrast(card) >= 4.5 ? tokens.key : tokens.selection
+                let letter = selected || accent.contrast(card) < 4.5 ? ink : accent
+                address.layer?.backgroundColor = nil; address.layer?.borderWidth = 0
+                address.textColor = NSColor(letter)
+                homeMark?.layer?.backgroundColor = NSColor(letter).cgColor
+            }
+        } else {
+            layer?.backgroundColor = (selected ? NSColor(tokens.selection.mixed(with:tokens.surface,amount:0.88)) : themeRowFill(tokens, card: outline != nil)).cgColor
+        }
         layer?.borderWidth = strong ? 2 : selected || outline != nil ? 1 : 0
         layer?.borderColor = (selected ? NSColor(tokens.selection) : outline ?? NSColor.separatorColor).cgColor
         if selected != boundSelected { setAccessibilityValue(selected ? "Selected" : ""); boundSelected = selected }
@@ -2050,7 +2177,7 @@ private final class TargetRow: SessionButton {
         let next = Binding(target: target, image: image.map(ObjectIdentifier.init), matches: matches,
                            selected: selected, tokens: tokens, addressOverride: addressOverride,
                            typed: typed, current: current, outline: outline, radius: radius,
-                           style: style, compact: compact, grouped: grouped, poster: poster,
+                           style: style, compact: compact, grouped: grouped, poster: poster, keyMap: keyMap, tile: tile,
                            contrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
                            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
                            containsMinimizedWindows: containsMinimizedWindows)
@@ -2058,12 +2185,23 @@ private final class TargetRow: SessionButton {
         binding = next
         let oldHeading = heading.stringValue, oldDetail = detail.stringValue, oldAddress = address.stringValue
         let scale = style.scale.factor
-        let fontsChanged = boundFonts?.compact != compact || boundFonts?.poster != poster || boundFonts?.scale != scale
+        let mapTile = keyMap && tile
+        let fontsChanged = boundFonts?.compact != compact || boundFonts?.poster != poster || boundFonts?.mapTile != mapTile || boundFonts?.scale != scale
         if fontsChanged {
             heading.font = .systemFont(ofSize:(compact ? (poster ? 10 : 11) : poster ? 12 : 13) * scale,weight:.medium)
             detail.font = .systemFont(ofSize:(compact ? 9 : 11) * scale)
             address.font = keyCapFont(size:(compact ? 12 : 14)*scale)
-            boundFonts = (compact, poster, scale)
+            let wrap = mapTile && !compact && style.scale == .standard
+            heading.cell?.usesSingleLineMode = !wrap
+            heading.cell?.wraps = wrap
+            heading.maximumNumberOfLines = wrap ? 2 : 1
+            heading.lineBreakMode = wrap ? .byWordWrapping : .byTruncatingMiddle
+            if mapTile {
+                heading.font = .systemFont(ofSize: (compact ? 11 : 14)*scale, weight: .semibold)
+                detail.font = .systemFont(ofSize: (compact ? 9 : 12)*scale)
+                address.font = keyCapFont(size: (compact ? 12 : 19)*scale)
+            }
+            boundFonts = (compact, poster, mapTile, scale)
         }
         heading.textColor = NSColor(tokens.text); detail.textColor = NSColor(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? tokens.text : tokens.secondary)
         let strong = style.strongOutlines || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -2074,7 +2212,7 @@ private final class TargetRow: SessionButton {
         let visibleContext = grouped ? (target.group == target.app ? "" : target.group.replacingOccurrences(of: target.app + " · ", with: "", options: .anchored)) : target.title == target.app && context == target.app ? "" : context
         let detailText = [visibleContext, state].filter { !$0.isEmpty }.joined(separator: " · ")
         // Reel spells out the highlighted item below the strip instead of on every tile.
-        detail.isHidden = poster || detailText.isEmpty
+        detail.isHidden = poster || detailText.isEmpty || (mapTile && bounds.width < 70)
         heading.alignment = poster ? .center : .natural
         if detail.stringValue != detailText { detail.stringValue = detailText }
         let shown = addressOverride ?? target.address, shownText = shown.isEmpty ? "—" : shown.uppercased()
@@ -2085,7 +2223,15 @@ private final class TargetRow: SessionButton {
             address.attributedStringValue = text
         } else if address.stringValue != shownText || boundTyped { address.stringValue = shownText }
         boundTyped = typed > 0 && typed < shownText.count
+        if isCurrent != current && mapTile { needsLayout = true }
         isCurrent = current; currentDot.layer?.backgroundColor = NSColor(tokens.selection).cgColor
+        let home = mapTile && (shown == "j" || shown == "f")
+        if home && homeMark == nil {
+            let mark = NSView()
+            mark.wantsLayer = true; mark.layer?.cornerRadius = 1; mark.setAccessibilityElement(false)
+            addSubview(mark); homeMark = mark; needsLayout = true
+        }
+        homeMark?.isHidden = !home
         if let image { if icon.image !== image { icon.image = image } }
         else if !showsPlaceholder || icon.image == nil { icon.image = NSImage(systemSymbolName: "app", accessibilityDescription: nil) }
         showsPlaceholder = image == nil
@@ -2094,7 +2240,8 @@ private final class TargetRow: SessionButton {
         launchBadge.layer?.backgroundColor = NSColor(tokens.selection).cgColor
         minimizedBadge.isHidden = !target.available || !target.isRunning || !(target.minimized || containsMinimizedWindows)
         minimizedBadge.apply(tokens, strong: strong)
-        alphaValue = matches && !(poster && !target.available) ? 1 : 0.4; isEnabled = target.available
+        alphaValue = matches && !((poster || keyMap) && !target.available) ? 1 : keyMap ? 0.28 : 0.4
+        isEnabled = target.available && (!keyMap || matches)
         layer?.cornerRadius = radius
         applySelection()
         // Tooltip and accessibility registration are the costly part of a rebind; most frames
@@ -2107,7 +2254,7 @@ private final class TargetRow: SessionButton {
         let spoken = "\(target.address.uppercased()), \(context), \(target.title)\(spokenState.isEmpty ? "" : ", " + spokenState)\(filteredSuffix)"
         if spoken != boundSpoken { setAccessibilityLabel(spoken); boundSpoken = spoken }
         if target.address != boundAddress { setAccessibilityIdentifier("target-\(target.address)"); boundAddress = target.address }
-        currentDot.isHidden = tile || !current
+        currentDot.isHidden = (tile && !keyMap) || !current
         if fontsChanged || oldHeading != heading.stringValue || oldDetail != detail.stringValue || oldAddress != address.stringValue {
             needsLayout = true
         }

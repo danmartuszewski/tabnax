@@ -689,20 +689,27 @@ import UniformTypeIdentifiers
     /// A minimized window counts: it comes back without passing through showSettings().
     private var settingsVisible: Bool { settings?.window.map { $0.isVisible || $0.isMiniaturized } ?? false }
     private func loadDemo() {
-        var book = try! AddressBook(), heads = try! AddressBook()
+        let args = CommandLine.arguments
+        let mode = args.firstIndex(of: "--mode").flatMap { args.indices.contains($0+1) ? DisplayMode(rawValue: args[$0+1]) : nil } ?? preferences.mode
+        // Show all ten keys with the live overflow rule. Keep the older fixtures' P prefix.
+        let hand = AddressBook.rightHand
+        var book = try! AddressBook(alphabet: mode == .keyMap ? AddressBook.extended(hand) : hand), heads = try! AddressBook()
         var children: [UUID: AddressBook] = [:]
         var apps: [Target] = []
         var specs = [("Xcode", "Tabnax · InputRouter.swift"), ("Safari", "Tabnax · Keyboard guide"),
-                     ("Safari", "Tabnax · Layout preview"), ("Finder", "Assets"), ("Figma", "Interaction studies"),
+                     ("Safari", "Tabnax · Layout preview"), ("Finder", "Assets"), mode == .keyMap ? ("Preview", "Wireframes.pdf") : ("Figma", "Interaction studies"),
                      ("Terminal", "tabnax · swift test"), ("Notes", "Switching · Interview notes"), ("Safari", "Weekend walks"),
                      ("Xcode", "Review changes"), ("Finder", "Exports")]
+        if mode == .keyMap && args.contains("--preview-overflow") {
+            specs += [("Notes", "Release notes"), ("Terminal", "Build log"), ("Finder", "Sources"), ("Safari", "API docs")]
+        }
         #if DEBUG
         if CommandLine.arguments.contains("--search-fixture"), CommandLine.arguments.contains("--test-domain") {
             specs = [("Alpha", "Remote configuration"), ("Alpha", "Really cool notes"), ("Beta", "rc"), ("Beta", "recent changes")]
         }
         #endif
         let bundleIDs = ["Xcode": "com.apple.dt.Xcode", "Safari": "com.apple.Safari", "Finder": "com.apple.finder",
-                         "Terminal": "com.apple.Terminal", "Notes": "com.apple.Notes", "Figma": "com.figma.Desktop"]
+                         "Terminal": "com.apple.Terminal", "Notes": "com.apple.Notes", "Figma": "com.figma.Desktop", "Preview": "com.apple.Preview"]
         var processIDs: [String: UUID] = [:]
         demoIcons.removeAll()
         // As in LabelSession: every sample app has windows, so it takes only a Fold/Canopy letter
@@ -726,8 +733,6 @@ import UniformTypeIdentifiers
             let bounds = CGRect(x: screen.minX + 30 + CGFloat(index%3)*400, y: 55 + CGFloat(index/3)*140, width: 380, height: 260)
             return Target(id: id, app: spec.0, title: spec.1, address: try! book.address(for: id), minimized: index == 7, foldAddress: fold, bounds: bounds, onScreen: index < 3)
         }
-        let args = CommandLine.arguments
-        let mode = args.firstIndex(of: "--mode").flatMap { args.indices.contains($0+1) ? DisplayMode(rawValue: args[$0+1]) : nil } ?? preferences.mode
         var history = FocusHistory(); history.observe(targets[1].id); history.observe(targets[0].id)
         #if DEBUG
         if args.contains("--search-fixture"), args.contains("--test-domain") {

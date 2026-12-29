@@ -133,7 +133,7 @@ final class RendererPerformanceTests: XCTestCase {
     }
 
     @MainActor func testMovingTheHighlightUpdatesSelectionAndCaptionWithoutMovingThePanel() throws {
-        for mode in [DisplayMode.shore, .reel, .canopy, .beacons] {
+        for mode in [DisplayMode.shore, .reel, .canopy, .beacons, .keyMap] {
             let presenter = presenter(); presenter.previewOnly = true
             defer { presenter.dismiss() }
             let snapshot = fixture()
@@ -154,7 +154,7 @@ final class RendererPerformanceTests: XCTestCase {
                 XCTAssertEqual(next.accessibilityValue() as? String, isFirst ? "Selected" : "")
                 XCTAssertEqual((isFirst ? next : original).layer?.backgroundColor, selectedColor)
                 XCTAssertNotEqual((isFirst ? original : next).layer?.backgroundColor, selectedColor)
-                if mode == .reel {
+                if mode == .reel || mode == .keyMap {
                     XCTAssertNotNil(try field(isFirst ? "Alpha one — Alpha" : "Beta one — Beta", in: presenter.embeddedView))
                 }
             }
